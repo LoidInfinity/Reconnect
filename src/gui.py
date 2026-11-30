@@ -22,6 +22,7 @@ from tkinter import font as tkfont
 from urllib.parse import urlparse
 
 import main as guard
+import captive
 import updater
 from app_info import (VERSION, APP_DIR, DATA_DIR, FROZEN, worker_command, resource_path,
                      hidden_profiles_path)
@@ -518,6 +519,92 @@ class LatencyChartWindow(tk.Toplevel):
                            font=("Microsoft YaHei UI", 9))
 
 
+class PortalDialog(tk.Toplevel):
+    """Campus portal helper: auto-detect the login redirect, or open candidates."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.title("校园网认证")
+        self.configure(bg=BG)
+        self.transient(parent)
+        apply_window_icon(self)
+        self.busy = False
+        self.queue = queue.Queue()
+
+        body = ttk.Frame(self, padding=16)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="校园网认证", font=("Microsoft YaHei UI", 15, "bold"),
+                  foreground=INK).pack(anchor="w")
+        ttk.Label(body, text=("换网卡或换 Wi-Fi 后，校园网通常需要重新登录。\n"
+                              "「自动检测并打开」会访问 neverssl 等地址，捕捉网关的认证跳转；\n"
+                              "如果没有识别到，也可以逐个打开下面的地址。"),
+                  justify="left", wraplength=520, foreground=MUTED).pack(anchor="w", pady=(4, 12))
+        self.auto_button = ttk.Button(body, text="自动检测并打开", command=self.detect)
+        self.auto_button.pack(anchor="w")
+        self.status = ttk.Label(body, text="", wraplength=520, justify="left")
+        self.status.pack(anchor="w", pady=(8, 12))
+        ttk.Separator(body, orient="horizontal").pack(fill="x", pady=(2, 10))
+        ttk.Label(body, text="手动逐个尝试：", foreground=INK).pack(anchor="w", pady=(0, 6))
+        for label, url in captive.CANDIDATES:
+            row = ttk.Frame(body)
+            row.pack(fill="x", pady=1)
+            ttk.Button(row, text=label, width=18,
+                       command=lambda value=url: self.open_url(value)).pack(side="left")
+            ttk.Label(row, text=url, foreground=MUTED).pack(side="left", padx=(8, 0))
+        ttk.Button(body, text="关闭", command=self.destroy).pack(anchor="e", pady=(14, 0))
+        self.update_idletasks()
+        width = max(560, self.winfo_reqwidth())
+        height = self.winfo_reqheight()
+        x = parent.winfo_rootx() + max(0, (parent.winfo_width() - width) // 2)
+        y = parent.winfo_rooty() + max(0, (parent.winfo_height() - height) // 2)
+        self.geometry(f"{width}x{height}+{x}+{y}")
+
+    def detect(self):
+        if self.busy:
+            return
+        self.busy = True
+        self.auto_button.configure(state="disabled", text="正在检测…")
+        self.status.configure(text="正在探测认证跳转（每个地址最多 3 秒）…")
+        threading.Thread(target=self._worker, daemon=True).start()
+        self.after(100, self._poll)
+
+    def _worker(self):
+        try:
+            url, detected = captive.detect_portal()
+            self.queue.put((url, detected, None))
+        except Exception as exc:  # noqa: BLE001 - shown in the dialog
+            self.queue.put((None, False, str(exc)))
+
+    def _poll(self):
+        try:
+            url, detected, error = self.queue.get_nowait()
+        except queue.Empty:
+            if self.busy:
+                self.after(100, self._poll)
+            return
+        self.busy = False
+        self.auto_button.configure(state="normal", text="自动检测并打开")
+        if error:
+            self.status.configure(text=f"检测失败：{error}")
+            return
+        self._open(url)
+        if detected:
+            self.status.configure(text=f"已识别认证页并打开：{url}")
+        else:
+            self.status.configure(text=f"未检测到跳转，已打开：{url}\n可以再试试下面的其他地址。")
+
+    def open_url(self, url):
+        self._open(url)
+        self.status.configure(text=f"已打开：{url}")
+
+    @staticmethod
+    def _open(url):
+        try:
+            webbrowser.open(url)
+        except Exception:  # noqa: BLE001 - browser launch must not crash the app
+            pass
+
+
 class UpdatePromptDialog(tk.Toplevel):
     """Ask whether to download, postpone, or skip the offered release."""
 
@@ -792,6 +879,8 @@ class GuardApp:
                  fg="#9eb2d0", font=("Microsoft YaHei UI", 10), pady=25).pack(side="bottom", padx=20, anchor="w")
         self.update_button = ttk.Button(sidebar, text="检查 GitHub 更新", command=self.check_for_updates)
         self.update_button.pack(side="bottom", padx=20, pady=(0, 2), anchor="w")
+        self.portal_button = ttk.Button(sidebar, text="校园网认证", command=self.open_portal)
+        self.portal_button.pack(side="bottom", padx=20, pady=(2, 2), anchor="w")
         self.support_button = ttk.Button(sidebar, text="遇到问题", command=self.open_support)
         self.support_button.pack(side="bottom", padx=20, pady=(2, 8), anchor="w")
         tk.Label(sidebar, text=f"v{VERSION}", bg="#11233f", fg="#9eb2d0",
@@ -1417,6 +1506,10 @@ class GuardApp:
         if window is not None and window.winfo_exists():
             window.destroy()
         self._latency_window = LatencyChartWindow(self.root, targets)
+
+    def open_portal(self):
+        """Open the campus portal helper (auto-detect or pick a check URL)."""
+        PortalDialog(self.root)
 
     def open_support(self):
         """Open the problem-report dialog: bundle logs or open the log folder."""

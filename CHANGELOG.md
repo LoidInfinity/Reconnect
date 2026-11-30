@@ -2,6 +2,12 @@
 
 ## 0.2.0-alpha.4 — 2026-11-24
 
+**校园网认证入口**
+
+- 侧边栏新增「校园网认证」：自动探测 neverssl / Microsoft / Google / Apple / Firefox 检测地址，捕捉网关认证跳转并打开浏览器。
+- 对话框同时列出所有候选地址，可手动逐个尝试；自动失败时回退 neverssl.com。
+- 忽略 go.microsoft.com 等厂商正常跳转，避免误报；新增 `src/captive.py` 与 `tests/test_captive.py`。
+
 **多 WLAN 接口连接修复**
 
 - 插入 USB 无线网卡后系统存在两个 WLAN 接口，`netsh wlan connect name=...` 缺少 `interface=` 会直接返回“参数错误”，导致恢复流程一直失败。
