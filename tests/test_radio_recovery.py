@@ -156,10 +156,33 @@ class RadioHelperTests(unittest.TestCase):
             "无线局域网接口电源关闭，它不支持请求的操作。"
         )
         completed = SimpleNamespace(returncode=1, stdout=output, stderr="")
-        with patch.object(main, "run_command", return_value=completed):
+        with patch.object(main, "get_wifi_interfaces", return_value=[]), \
+             patch.object(main, "run_command", return_value=completed):
             with self.assertLogs(self.logger, level="ERROR") as captured:
                 self.assertFalse(main.connect_wifi("Home", self.logger, None))
         self.assertIn("电源关闭", "\n".join(captured.output))
+
+    def test_connect_tries_each_interface_when_multiple(self):
+        interfaces = [SimpleNamespace(name="WLAN 2"), SimpleNamespace(name="WLAN")]
+        failure = SimpleNamespace(returncode=1, stdout="", stderr="")
+        success = SimpleNamespace(returncode=0, stdout="", stderr="")
+        with patch.object(main, "get_wifi_interfaces", return_value=interfaces), \
+             patch.object(main, "run_command", side_effect=[failure, success]) as run:
+            self.assertTrue(main.connect_wifi("scut", self.logger, None))
+        self.assertEqual(run.call_args_list[0][0][0],
+                         ["netsh", "wlan", "connect", "name=scut", "interface=WLAN 2"])
+        self.assertEqual(run.call_args_list[1][0][0],
+                         ["netsh", "wlan", "connect", "name=scut", "interface=WLAN"])
+
+
+    def test_explicit_interface_skips_interface_query(self):
+        success = SimpleNamespace(returncode=0, stdout="", stderr="")
+        with patch.object(main, "get_wifi_interfaces") as query, \
+             patch.object(main, "run_command", return_value=success) as run:
+            self.assertTrue(main.connect_wifi("scut", self.logger, "WLAN"))
+        query.assert_not_called()
+        self.assertEqual(run.call_args[0][0],
+                         ["netsh", "wlan", "connect", "name=scut", "interface=WLAN"])
 
 
 class RadioRecoveryFlowTests(unittest.TestCase):

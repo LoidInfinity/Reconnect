@@ -807,24 +807,39 @@ def connect_wifi(profile_name: str, logger: logging.Logger, interface_name: str 
 	if not is_safe_profile_name(profile_name):
 		logger.warning("跳过名称含控制字符的 Wi-Fi 配置：%s", display_name(profile_name))
 		return False
-	command = ["netsh", "wlan", "connect", f"name={profile_name}"]
+	# 插上 USB 无线网卡后会有多个 WLAN 接口；此时 netsh 必须显式带
+	# interface=，否则直接返回 1“参数错误”。未指定网卡时逐块尝试。
 	if interface_name:
-		command.append(f"interface={interface_name}")
+		interfaces: list[str | None] = [interface_name]
+	else:
+		interfaces = list(dict.fromkeys(
+			item.name for item in get_wifi_interfaces(logger, None) if item.name)) or [None]
+		if len(interfaces) > 1:
+			logger.info("检测到 %d 个 WLAN 接口，连接时逐个指定 interface。", len(interfaces))
 	logger.debug("发起 Wi-Fi 连接请求: %s", display_name(profile_name))
-	completed = run_command(command, logger, timeout=15)
-	if completed.returncode != 0:
+	last_returncode = None
+	for target_interface in interfaces:
+		command = ["netsh", "wlan", "connect", f"name={profile_name}"]
+		if target_interface:
+			command.append(f"interface={target_interface}")
+		completed = run_command(command, logger, timeout=15)
+		if completed.returncode == 0:
+			suffix = f" (网卡: {target_interface})" if target_interface else ""
+			logger.info("已发起连接请求: %s%s", display_name(profile_name), suffix)
+			return True
+		last_returncode = completed.returncode
 		output = f"{completed.stdout or ''}\n{completed.stderr or ''}"
 		if _RADIO_OFF_OUTPUT_RE.search(output):
 			logger.error(
 				"⛔ 系统报告无线接口电源关闭（无线电被关闭），连接请求被拒绝: %s",
 				display_name(profile_name),
 			)
-		else:
-			logger.warning("尝试连接 Wi-Fi 配置失败: %s (返回码: %s)",
-				display_name(profile_name), completed.returncode)
-		return False
-	logger.info("已发起连接请求: %s", display_name(profile_name))
-	return True
+			return False
+		logger.debug("在网卡 %s 上连接失败 (返回码: %s)",
+			target_interface or "默认", completed.returncode)
+	logger.warning("尝试连接 Wi-Fi 配置失败: %s (返回码: %s)",
+		display_name(profile_name), last_returncode)
+	return False
 
 
 def choose_profiles_to_try(
