@@ -11,6 +11,31 @@ from unittest.mock import patch
 import gui
 
 
+class AdminLaunchTests(unittest.TestCase):
+    def test_already_admin_does_not_relaunch(self):
+        with patch.object(gui.guard.repairs, "has_admin_privileges", return_value=True), \
+             patch.object(gui.ctypes, "windll", SimpleNamespace(), create=True):
+            gui.ensure_admin()
+
+    def test_non_admin_relaunches_with_runas(self):
+        calls = {}
+
+        def shell(*args):
+            calls["args"] = args
+            return 42
+
+        fake = SimpleNamespace(
+            shell32=SimpleNamespace(ShellExecuteW=shell),
+            user32=SimpleNamespace(MessageBoxW=lambda *args: None),
+        )
+        with patch.object(gui.guard.repairs, "has_admin_privileges", return_value=False), \
+             patch.object(gui.ctypes, "windll", fake, create=True):
+            with self.assertRaises(SystemExit) as caught:
+                gui.ensure_admin()
+        self.assertEqual(caught.exception.code, 0)
+        self.assertEqual(calls["args"][1], "runas")
+
+
 class SettingsTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import logging
 from datetime import datetime, timedelta
@@ -314,6 +315,38 @@ def apply_window_icon(window) -> None:
             window.iconbitmap(default=str(icon))
     except Exception:  # noqa: BLE001 - a missing icon must never block startup
         pass
+
+
+def ensure_admin() -> None:
+    """Relaunch with UAC when the GUI is not elevated.
+
+    The packaged exe already carries a requireAdministrator manifest; this
+    covers ``python src/gui.py`` and start_gui.bat.
+    """
+    if sys.platform != "win32" or guard.repairs.has_admin_privileges():
+        return
+    executable = sys.executable
+    if FROZEN:
+        params = subprocess.list2cmdline(sys.argv[1:])
+    else:
+        params = subprocess.list2cmdline([str(Path(__file__).resolve()), *sys.argv[1:]])
+    try:
+        result = ctypes.windll.shell32.ShellExecuteW(
+            None, "runas", executable, params, str(Path.cwd()), 1)
+    except Exception:  # noqa: BLE001 - fall through to the message below
+        result = 0
+    if result <= 32:
+        try:
+            ctypes.windll.user32.MessageBoxW(
+                None,
+                "Network Guard 需要管理员权限才能修复网络。\n"
+                "请在 UAC 提示中选择“是”，或以管理员身份运行。",
+                "Network Guard",
+                0x10,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+    raise SystemExit(0 if result > 32 else 1)
 
 
 class LatencyChartWindow(tk.Toplevel):
@@ -1704,6 +1737,8 @@ def main():
     parser.add_argument("--smoke-test", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     args.config = args.config.resolve()
+    if not args.smoke_test:
+        ensure_admin()
     if args.worker:
         if args.event_file:
             with args.event_file.open("a", encoding="utf-8", buffering=1) as stream:

@@ -154,7 +154,7 @@ def main():
     if conda_bin.is_dir():
         build_env["PATH"] = str(conda_bin) + os.pathsep + build_env.get("PATH", "")
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean",
-        "--onedir", "--windowed", "--name", "NetworkGuard",
+        "--onedir", "--windowed", "--uac-admin", "--name", "NetworkGuard",
         "--icon", str(ROOT / "assets" / "NetworkGuard.ico"),
         "--add-data", f"{ROOT / 'assets' / 'NetworkGuard.ico'}{os.pathsep}assets",
         "--version-file", str(version_file), "--distpath", str(ROOT / "dist"),

@@ -157,6 +157,16 @@ Get-ChildItem -Path "D:\NetworkGuard" -Recurse | Unblock-File
 - 更新失败会保留错误提示；已下载的临时文件会在后续启动时清理。
 - 更新全过程写入 `data\logs\update.log`（检查、选择、下载、校验、助手、安装退出码、重启），并随「遇到问题」日志包一起导出。
 
+## 管理员权限
+
+图形界面**强制以管理员身份运行**：
+
+- 打包版 `NetworkGuard.exe` 带 `requireAdministrator` 清单，双击/开始菜单启动都会弹出 UAC；拒绝则不会运行。
+- 源码运行 `python src/gui.py` 或 `start_gui.bat` 会自动以管理员身份重新启动；拒绝 UAC 会提示并退出。
+- 安装包仍按当前用户安装，不需要管理员；安装完成后首次启动会请求 UAC。
+- 命令行入口（`NetworkGuardCLI.exe` / `start_cli.bat`）不强制提升；需要管理员权限的修复仍按原逻辑提示。
+
+这样关闭网卡节能、重置网卡、修改 DNS 等操作不再因权限不足失败。
 ## 检查更新与更新通道
 
 侧边栏「检查 GitHub 更新」会读取 Release 列表。渠道在「守护设置 → 检查更新」里切换（配置项 `update_channel`）：

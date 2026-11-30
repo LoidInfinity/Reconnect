@@ -20,6 +20,10 @@ class PackagingEntryPointTests(unittest.TestCase):
         self.assertIn("--console", source)
         self.assertIn("start_cli.bat", source)
 
+    def test_gui_build_requires_administrator(self):
+        source = (ROOT / "src" / "build.py").read_text(encoding="utf-8")
+        self.assertIn("--uac-admin", source)
+
     def test_cli_launcher_starts_the_console_exe(self):
         self.assertIn("NetworkGuardCLI.exe", build.CLI_LAUNCHER)
         self.assertIn("%*", build.CLI_LAUNCHER)

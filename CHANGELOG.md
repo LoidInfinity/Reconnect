@@ -2,6 +2,13 @@
 
 ## 0.2.0-beta.2 — 2026-11-30
 
+**强制以管理员身份运行**
+
+- 打包的 GUI 增加 `requireAdministrator` 清单（PyInstaller `--uac-admin`），双击即触发 UAC；没有管理员权限无法启动。
+- 源码运行（`python src/gui.py` / `start_gui.bat`）通过 `ShellExecuteW runas` 自动重新启动；用户拒绝 UAC 时提示并退出。
+- 安装包仍按当前用户安装（不需要管理员）；安装完成后首次启动会请求 UAC。
+- 命令行入口不强制提升；需要管理员权限的修复仍按原逻辑提示。
+
 **更新助手修复与更新日志**
 
 - 修复「下载完更新后程序退出、随后没有任何反应、重开仍是旧版本」：更新助手原先用 `DETACHED_PROCESS` 启动 PowerShell，实测该模式下 PowerShell 会立即退出；改为 `CREATE_NO_WINDOW`（并优先尝试 `CREATE_BREAKAWAY_FROM_JOB`）。
