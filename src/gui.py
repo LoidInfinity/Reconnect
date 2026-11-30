@@ -370,6 +370,13 @@ class LatencyChartWindow(tk.Toplevel):
         self.show_min = tk.BooleanVar(value=True)
         self.show_max = tk.BooleanVar(value=True)
         self.series = {}
+        self.data_start = self.data_end = datetime.now()
+        self.view_end = datetime.now()
+        self.view_span_seconds = 24 * 3600.0
+        self.y_scale = 1.0
+        self._plot_left = 64
+        self._plot_w = 800
+        self._drag = None
 
         header = ttk.Frame(self)
         header.pack(fill="x", padx=16, pady=(12, 4))
@@ -384,11 +391,15 @@ class LatencyChartWindow(tk.Toplevel):
         self.legend = ttk.Frame(self)
         self.legend.pack(fill="x", padx=16, pady=(0, 6))
         self._build_legend()
+        self._build_controls()
 
         self.canvas = tk.Canvas(self, bg="white", highlightthickness=1,
                                 highlightbackground="#dbe4f0")
         self.canvas.pack(fill="both", expand=True, padx=16, pady=(0, 16))
         self.canvas.bind("<Configure>", self._on_resize)
+        self.canvas.bind("<MouseWheel>", self._on_wheel)
+        self.canvas.bind("<ButtonPress-1>", self._on_press)
+        self.canvas.bind("<B1-Motion>", self._on_drag)
         self._resize_job = None
         self.refresh()
 
@@ -408,6 +419,84 @@ class LatencyChartWindow(tk.Toplevel):
         tk.Checkbutton(self.legend, text="最高", variable=self.show_max, command=self.redraw,
                        fg=self.MAX_COLOR, font=("Microsoft YaHei UI", 9)).grid(
                            row=row, column=column + 1, sticky="w", padx=(0, 14))
+
+    def _build_controls(self):
+        controls = ttk.Frame(self)
+        controls.pack(fill="x", padx=16, pady=(0, 4))
+        ttk.Label(controls, text="时间:").pack(side="left")
+        for label, seconds in (("1h", 3600), ("3h", 3 * 3600), ("6h", 6 * 3600),
+                               ("12h", 12 * 3600), ("24h", 24 * 3600)):
+            ttk.Button(controls, text=label, width=4,
+                       command=lambda value=seconds: self.set_span(value)).pack(
+                           side="left", padx=(2, 0))
+        ttk.Label(controls, text="纵向:").pack(side="left", padx=(12, 0))
+        ttk.Button(controls, text="放大", width=4,
+                   command=lambda: self._zoom_y(1.25)).pack(side="left", padx=(2, 0))
+        ttk.Button(controls, text="缩小", width=4,
+                   command=lambda: self._zoom_y(0.8)).pack(side="left", padx=(2, 0))
+        ttk.Button(controls, text="重置", command=self.reset_view).pack(side="right")
+
+    def _max_span(self) -> float:
+        return max(60.0, (self.data_end - self.data_start).total_seconds())
+
+    def _clamp_view(self):
+        self.view_span_seconds = min(max(60.0, self.view_span_seconds), self._max_span())
+        if self.view_span_seconds >= self._max_span():
+            self.view_end = self.data_end
+            return
+        earliest = self.data_start + timedelta(seconds=self.view_span_seconds)
+        self.view_end = min(max(self.view_end, earliest), self.data_end)
+
+    def set_span(self, seconds):
+        self.view_span_seconds = float(seconds)
+        self.view_end = self.data_end
+        self._clamp_view()
+        self.redraw()
+
+    def _zoom_time(self, factor, anchor=None):
+        old_span = self.view_span_seconds
+        old_start = self.view_end - timedelta(seconds=old_span)
+        if anchor is None:
+            anchor = old_start + timedelta(seconds=old_span / 2)
+        ratio = (anchor - old_start).total_seconds() / max(1.0, old_span)
+        ratio = min(1.0, max(0.0, ratio))
+        self.view_span_seconds = old_span / factor
+        self.view_end = anchor + timedelta(seconds=(1 - ratio) * self.view_span_seconds)
+        self._clamp_view()
+        self.redraw()
+
+    def _zoom_y(self, factor):
+        self.y_scale = min(5.0, max(0.2, self.y_scale * factor))
+        self.redraw()
+
+    def reset_view(self):
+        self.view_span_seconds = self._max_span()
+        self.view_end = self.data_end
+        self.y_scale = 1.0
+        self.redraw()
+
+    def _on_wheel(self, event):
+        if event.state & 0x0001:  # Shift + wheel zooms the Y axis
+            self._zoom_y(1.25 if event.delta > 0 else 0.8)
+        else:
+            ratio = (event.x - self._plot_left) / max(1, self._plot_w)
+            ratio = min(1.0, max(0.0, ratio))
+            start = self.view_end - timedelta(seconds=self.view_span_seconds)
+            anchor = start + timedelta(seconds=self.view_span_seconds * ratio)
+            self._zoom_time(1.25 if event.delta > 0 else 0.8, anchor)
+        return "break"
+
+    def _on_press(self, event):
+        self._drag = (event.x, self.view_end)
+
+    def _on_drag(self, event):
+        if self._drag is None:
+            return
+        start_x, start_end = self._drag
+        seconds = (start_x - event.x) / max(1, self._plot_w) * self.view_span_seconds
+        self.view_end = start_end + timedelta(seconds=seconds)
+        self._clamp_view()
+        self.redraw()
 
     @staticmethod
     def _short(target):
@@ -435,6 +524,16 @@ class LatencyChartWindow(tk.Toplevel):
         failures = sum(len(item["failures"]) for item in self.series.values())
         summary = guard.latency.stats(all_points)
         active = sum(1 for item in self.series.values() if item["points"])
+        stamps = [stamp for item in self.series.values() for stamp, _ in item["points"]]
+        if stamps:
+            self.data_start = min(stamps)
+            self.data_end = max(stamps)
+        else:
+            self.data_end = datetime.now()
+            self.data_start = self.data_end - timedelta(hours=self.HOURS)
+        self.view_span_seconds = min(24 * 3600.0, self._max_span())
+        self.view_end = self.data_end
+        self.y_scale = 1.0
         if all_points:
             self.stats.configure(
                 text=(f"最近 {self.HOURS} 小时 · 地址 {active}/{len(self.targets)} · "
@@ -464,20 +563,23 @@ class LatencyChartWindow(tk.Toplevel):
         baseline = top + plot_h
 
         visible = [target for target in self.targets if self.show_lines[target].get()]
-        per_target = {
-            target: guard.latency._downsample(self.series.get(target, {}).get("points", []))
-            for target in visible
-        }
+        view_end = self.view_end
+        view_start = view_end - timedelta(seconds=self.view_span_seconds)
+        span = max(1.0, self.view_span_seconds)
+        self._plot_left = left
+        self._plot_w = plot_w
+        per_target = {}
+        for target in visible:
+            raw = self.series.get(target, {}).get("points", [])
+            window_points = [(stamp, value) for stamp, value in raw
+                             if view_start <= stamp <= view_end]
+            per_target[target] = guard.latency._downsample(window_points)
         visible_points = [point for points in per_target.values() for point in points]
         if visible_points:
-            y_max = max(10.0, max(value for _, value in visible_points) * 1.15)
-            first = min(stamp for stamp, _ in visible_points)
-            last = max(stamp for stamp, _ in visible_points)
+            y_max = max(10.0, max(value for _, value in visible_points) * 1.15 * self.y_scale)
         else:
-            y_max = 100.0
-            last = datetime.now()
-            first = last - timedelta(hours=self.HOURS)
-        span = max(1.0, (last - first).total_seconds())
+            y_max = 100.0 * self.y_scale
+        first, last = view_start, view_end
 
         def x_of(stamp):
             return left + min(1.0, max(0.0, (stamp - first).total_seconds() / span)) * plot_w
@@ -527,6 +629,8 @@ class LatencyChartWindow(tk.Toplevel):
 
         if len(visible) >= 2:
             lows, highs = guard.latency.envelope(self.series, selected=set(visible))
+            lows = [(stamp, value) for stamp, value in lows if view_start <= stamp <= view_end]
+            highs = [(stamp, value) for stamp, value in highs if view_start <= stamp <= view_end]
             if self.show_min.get():
                 draw_line(guard.latency._downsample(lows), self.MIN_COLOR, 1, (5, 3))
             if self.show_max.get():
@@ -537,18 +641,26 @@ class LatencyChartWindow(tk.Toplevel):
             for stamp in self.series.get(target, {}).get("failures", []):
                 if shown_failures >= 300:
                     break
+                if not (view_start <= stamp <= view_end):
+                    continue
                 x = x_of(stamp)
                 canvas.create_line(x, baseline - 8, x, baseline, fill="#dc2626", width=2)
                 shown_failures += 1
 
         if not visible_points:
+            has_selected = bool(visible)
             has_data = any(item["points"] for item in self.series.values())
-            message = "未选择要显示的地址" if has_data else "暂无延迟数据\n让守护运行几分钟后再打开"
+            if not has_selected:
+                message = "未选择要显示的地址"
+            elif has_data:
+                message = "当前时间范围内没有数据\n可缩小时间范围或点「重置」"
+            else:
+                message = "暂无延迟数据\n让守护运行几分钟后再打开"
             canvas.create_text(left + plot_w / 2, top + plot_h / 2, text=message,
                                fill="#94a3b8", font=("Microsoft YaHei UI", 12), justify="center")
 
         canvas.create_text(left, height - 12, anchor="w", fill="#94a3b8",
-                           text="彩色：各检测地址 · 虚线：同时刻最低/最高 · 红色：失败",
+                           text="彩色：各地址 · 虚线：最低/最高 · 红色：失败 · 滚轮缩放时间 · Shift+滚轮缩放纵向 · 拖动平移",
                            font=("Microsoft YaHei UI", 9))
 
 

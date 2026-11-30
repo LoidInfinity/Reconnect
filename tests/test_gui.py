@@ -1,5 +1,5 @@
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 import os
 from pathlib import Path
 import tempfile
@@ -463,7 +463,10 @@ class WindowTests(unittest.TestCase):
                 self.assertEqual(list(app.update_channel_combo.cget("values")),
                                  ["稳定版", "公测版", "内测版"])
                 first_target = app.config["check_targets"][0]
-                series = {first_target: {"points": [(datetime.now(), 30.0), (datetime.now(), 45.0)],
+                now = datetime.now()
+                series = {first_target: {"points": [(now - timedelta(hours=4), 30.0),
+                                                          (now - timedelta(hours=1), 40.0),
+                                                          (now, 45.0)],
                                          "failures": []}}
                 with patch.object(gui.guard.latency, "read_by_target", return_value=series), \
                      patch.object(gui.guard.latency, "write_chart") as write_chart:
@@ -472,6 +475,10 @@ class WindowTests(unittest.TestCase):
                     window = app._latency_window
                     self.assertIsNotNone(window)
                     self.assertGreater(len(window.canvas.find_all()), 0)
+                    window.set_span(3600)
+                    self.assertAlmostEqual(window.view_span_seconds, 3600, delta=1)
+                    window._zoom_y(1.5)
+                    self.assertGreater(window.y_scale, 1.0)
                     before = len(window.canvas.find_all())
                     window.show_lines[window.targets[0]].set(False)
                     window.redraw()
