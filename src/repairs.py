@@ -1147,6 +1147,10 @@ def export_logs(log_file: Path, version: str = "", destination: Path | None = No
     from datetime import datetime
 
     files = collect_log_files(log_file, max_files)
+    update_files = collect_log_files(log_file.with_name("update.log"), max_files)
+    if update_files:
+        files = sorted(set(files) | set(update_files),
+                       key=lambda path: path.stat().st_mtime, reverse=True)[:max_files]
     if not files:
         return None
 

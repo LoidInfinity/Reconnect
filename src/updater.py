@@ -14,12 +14,31 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+from datetime import datetime
 from pathlib import Path
 from urllib.request import Request, urlopen
+
+from app_info import DATA_DIR
 
 MAX_BYTES = 300 * 1024 * 1024
 CHUNK = 64 * 1024
 WORKDIR_PREFIX = "NetworkGuard-update-"
+UPDATE_LOG = DATA_DIR / "logs" / "update.log"
+UPDATE_LOG_MAX = 2 * 1024 * 1024
+
+
+def log_update(message: str, level: str = "INFO") -> None:
+    """Append an update-lifecycle line that survives the app exiting."""
+    try:
+        UPDATE_LOG.parent.mkdir(parents=True, exist_ok=True)
+        if UPDATE_LOG.exists() and UPDATE_LOG.stat().st_size > UPDATE_LOG_MAX:
+            lines = UPDATE_LOG.read_text(encoding="utf-8", errors="replace").splitlines()
+            UPDATE_LOG.write_text("\n".join(lines[-5000:]) + "\n", encoding="utf-8")
+        with UPDATE_LOG.open("a", encoding="utf-8") as handle:
+            handle.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} | {level} | {message}\n")
+    except OSError:
+        return
 
 
 class UpdateError(RuntimeError):
@@ -103,12 +122,15 @@ def fetch_update(result: dict, mode: str, workdir: Path, progress=None, cancelle
     """Download the right asset plus its checksum into ``workdir``."""
     assets = result.get("assets") or []
     chosen = select_assets(assets, mode)
+    log_update(f"下载开始: {chosen['name']} (mode={mode})")
     checksum_path = download(chosen["checksum"], workdir / (chosen["name"] + ".sha256"))
     expected = parse_sha256(checksum_path.read_text(encoding="utf-8", errors="replace"))
     package = download(chosen["main"], workdir / chosen["name"], progress=progress, cancelled=cancelled)
     actual = sha256_file(package)
     if actual != expected:
+        log_update("SHA-256 校验失败", "ERROR")
         raise UpdateError("更新包 SHA-256 校验失败，文件可能不完整。")
+    log_update(f"下载完成并通过校验: {chosen['name']} ({package.stat().st_size} bytes)")
     return package
 
 
@@ -138,51 +160,75 @@ def build_apply_script(package: Path, mode: str, app_dir: Path, exe: Path,
                        pids: list[int], workdir: Path) -> Path:
     lines = [
         "$ErrorActionPreference = 'Stop'",
+        f"$logPath = {_ps(UPDATE_LOG)}",
+        "New-Item -ItemType Directory -Force -Path (Split-Path -LiteralPath $logPath) -ErrorAction SilentlyContinue | Out-Null",
+        "function Log([string]$m) {",
+        "  try { ((Get-Date -Format o) + ' | HELPER | ' + $m) | Add-Content -LiteralPath $logPath -Encoding utf8 } catch {}",
+        "}",
+        "Log 'helper start'",
+        f"Log ('package=' + {_ps(package)})",
+        f"Log ('app=' + {_ps(exe)})",
+        f"Log ('pids={','.join(str(int(pid)) for pid in pids)}')",
         "$targets = @(" + ",".join(str(int(pid)) for pid in pids) + ")",
+        "$deadline = (Get-Date).AddSeconds(60)",
         "while ($true) {",
         "  $alive = $false",
         "  foreach ($id in $targets) {",
         "    if (Get-Process -Id $id -ErrorAction SilentlyContinue) { $alive = $true }",
         "  }",
         "  if (-not $alive) { break }",
+        "  if ((Get-Date) -gt $deadline) { Log 'pid wait timeout'; break }",
         "  Start-Sleep -Milliseconds 400",
         "}",
         "Start-Sleep -Milliseconds 700",
+        "Log 'target pids gone'",
         f"$name = [System.IO.Path]::GetFileNameWithoutExtension({_ps(exe)})",
+        "$deadline = (Get-Date).AddSeconds(60)",
         "while (Get-Process -Name $name -ErrorAction SilentlyContinue) {",
+        "  if ((Get-Date) -gt $deadline) { Log 'image wait timeout'; break }",
         "  Start-Sleep -Milliseconds 400",
         "}",
+        "Log 'image wait done'",
+        "$ok = $false",
+        "try {",
     ]
     if mode == "installer":
         lines += [
-            f"$setup = {_ps(package)}",
-            "try {",
+            f"  $setup = {_ps(package)}",
+            "  Log ('installer start: ' + $setup)",
             "  $proc = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LANG=zh' -Wait -PassThru",
-            f"  ('exit=' + $proc.ExitCode) | Out-File -FilePath {_ps(workdir / 'install.log')} -Encoding utf8",
-            "} catch {",
-            f"  $_ | Out-File -FilePath {_ps(workdir / 'install-error.log')} -Encoding utf8",
-            "}",
+            "  Log ('installer exit: ' + $proc.ExitCode)",
+            "  $ok = ($proc.ExitCode -eq 0 -or $proc.ExitCode -eq 3010)",
         ]
     elif mode == "portable":
         extract = workdir / "extract"
         lines += [
-            f"$zip = {_ps(package)}",
-            f"$extract = {_ps(extract)}",
-            "Expand-Archive -LiteralPath $zip -DestinationPath $extract -Force",
-            f"$source = Join-Path $extract 'NetworkGuard'",
-            "if (-not (Test-Path -LiteralPath $source)) { throw '更新包结构不正确' }",
-            f"Copy-Item -Path (Join-Path $source '*') -Destination {_ps(app_dir)} -Recurse -Force",
+            f"  $zip = {_ps(package)}",
+            f"  $extract = {_ps(extract)}",
+            "  Log 'extract start'",
+            "  Expand-Archive -LiteralPath $zip -DestinationPath $extract -Force",
+            f"  $source = Join-Path $extract 'NetworkGuard'",
+            "  if (-not (Test-Path -LiteralPath $source)) { throw '更新包结构不正确' }",
+            "  Log 'copy start'",
+            f"  Copy-Item -Path (Join-Path $source '*') -Destination {_ps(app_dir)} -Recurse -Force",
+            "  Log 'copy done'",
+            "  $ok = $true",
         ]
     else:
         raise UpdateError("当前运行方式不支持自动更新。")
     lines += [
+        "} catch {",
+        "  Log ('apply failed: ' + $_)",
+        "}",
         "try {",
         f"  Start-Process -FilePath {_ps(exe)}",
+        "  Log 'app started'",
         "} catch {",
-        f"  $_ | Out-File -FilePath {_ps(Path(tempfile.gettempdir()) / 'NetworkGuard-update-error.log')} -Encoding utf8",
+        "  Log ('app start failed: ' + $_)",
         "}",
         "Start-Sleep -Milliseconds 1500",
-        f"Remove-Item -LiteralPath {_ps(workdir)} -Recurse -Force -ErrorAction SilentlyContinue",
+        f"if ($ok) {{ Remove-Item -LiteralPath {_ps(workdir)} -Recurse -Force -ErrorAction SilentlyContinue; Log 'cleanup done' }}",
+        "else { Log ('workdir kept: ' + " + _ps(workdir) + ") }",
     ]
     script = workdir / "apply-update.ps1"
     script.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
@@ -192,11 +238,27 @@ def build_apply_script(package: Path, mode: str, app_dir: Path, exe: Path,
 def launch_apply(package: Path, mode: str, app_dir: Path, exe: Path,
                  pids: list[int], workdir: Path) -> Path:
     script = build_apply_script(package, mode, app_dir, exe, pids, workdir)
-    flags = 0
-    if os.name == "nt":
-        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-    subprocess.Popen(
-        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
-        cwd=str(workdir), creationflags=flags, close_fds=True,
-    )
+    log_update(f"启动更新助手: {script}")
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
+        subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    proc = None
+    last_error = None
+    for extra in (0x01000000, 0):  # CREATE_BREAKAWAY_FROM_JOB, then without
+        try:
+            proc = subprocess.Popen(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                cwd=str(workdir), creationflags=flags | extra, close_fds=True,
+            )
+            break
+        except OSError as exc:
+            last_error = exc
+    if proc is None:
+        log_update(f"更新助手启动失败: {last_error}", "ERROR")
+        raise UpdateError(f"无法启动更新助手：{last_error}")
+    time.sleep(0.25)
+    code = proc.poll()
+    if code is not None:
+        log_update(f"更新助手立即退出，code={code}", "ERROR")
+        raise UpdateError(f"更新助手启动后立即退出（{code}），详见 update.log")
+    log_update(f"更新助手已启动，pid={proc.pid}")
     return script

@@ -649,6 +649,7 @@ class UpdateDownloadWindow(tk.Toplevel):
         self.result = result
         self.mode = updater.install_mode()
         self.workdir = updater.new_workdir()
+        updater.log_update(f"打开下载窗口: {result.get('latest')} (mode={self.mode})")
         self.cancelled = False
         self.finished = False
         self.queue = queue.Queue()
@@ -689,8 +690,10 @@ class UpdateDownloadWindow(tk.Toplevel):
                 cancelled=lambda: self.cancelled)
             self.queue.put(("done", package))
         except updater.UpdateCancelled:
+            updater.log_update("用户取消下载")
             self.queue.put(("cancelled", None))
         except Exception as exc:  # noqa: BLE001 - surfaced in the dialog
+            updater.log_update(f"下载失败: {exc}", "ERROR")
             self.queue.put(("error", str(exc)))
 
     def _poll(self):
@@ -708,6 +711,7 @@ class UpdateDownloadWindow(tk.Toplevel):
                         self.status.configure(text=f"正在下载… {done / 1048576:.1f} MB")
                 elif kind == "done":
                     self.finished = True
+                    updater.log_update("下载完成，交给安装助手")
                     self.destroy()
                     self.app.install_downloaded(item[1], self.mode, self.workdir)
                     return
@@ -1408,6 +1412,9 @@ class GuardApp:
         threading.Thread(target=task, daemon=True).start()
 
     def _handle_update_result(self, result, startup):
+        if result.get("available"):
+            updater.log_update(
+                f"发现更新 {result.get('latest')} (channel={result.get('channel')}, startup={startup})")
         if not result.get("available"):
             if not startup:
                 text = ("仓库尚未发布可识别的版本。" if result.get("latest") is None
@@ -1429,16 +1436,19 @@ class GuardApp:
         if mode == "source":
             return
         dialog = UpdatePromptDialog(self.root, result["latest"], channel, startup)
+        updater.log_update(f"用户选择更新方式: {dialog.choice}")
         if dialog.choice == "skip":
             self.config["skipped_update"] = result["latest"]
             try:
                 save_settings(self.config_path, validate_settings(self.config))
             except (ValueError, OSError):
                 pass
+            updater.log_update(f"已跳过版本 {result['latest']}")
         elif dialog.choice == "install":
             UpdateDownloadWindow(self, result)
 
     def install_downloaded(self, package, mode, workdir):
+        updater.log_update(f"准备安装更新: mode={mode}, package={package}")
         pids = [os.getpid()]
         if self.process is not None:
             try:
@@ -1452,6 +1462,7 @@ class GuardApp:
         except Exception as exc:  # noqa: BLE001 - shown to the user
             messagebox.showerror("无法启动更新", str(exc), parent=self.root)
             return
+        updater.log_update(f"更新助手已启动，准备退出: pids={pids}")
         self.notice.configure(text="正在安装更新，程序将自动重启…")
         self.root.after(800, self.close)
 

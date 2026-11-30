@@ -1,9 +1,12 @@
 """In-app update helpers: asset choice, checksum verification, apply script."""
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
+import repairs
 import updater
 
 
@@ -104,6 +107,51 @@ class ScriptTests(unittest.TestCase):
             self.assertIn("Copy-Item", text)
             self.assertIn("Join-Path $extract 'NetworkGuard'", text)
             self.assertIn("'D:\\O''Brien'", text)
+            self.assertIn("HELPER", text)
+            self.assertIn("deadline", text)
+            self.assertIn("$logPath", text)
+
+
+class LaunchTests(unittest.TestCase):
+    def test_launch_uses_no_window_and_not_detached(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workdir = Path(directory)
+            package = workdir / "setup.exe"
+            package.write_bytes(b"x")
+            captured = {}
+
+            class FakeProc:
+                pid = 4321
+                returncode = None
+
+                def poll(self):
+                    return None
+
+            def fake_popen(args, **kwargs):
+                captured["flags"] = kwargs.get("creationflags", 0)
+                return FakeProc()
+
+            with patch.object(updater.subprocess, "Popen", side_effect=fake_popen), \
+                 patch.object(updater.time, "sleep"), \
+                 patch.object(updater, "log_update"):
+                updater.launch_apply(package, "installer", workdir,
+                                     workdir / "NetworkGuard.exe", [1], workdir)
+            flags = captured["flags"]
+            self.assertTrue(flags & subprocess.CREATE_NO_WINDOW)
+            self.assertFalse(flags & subprocess.DETACHED_PROCESS)
+
+
+class ExportTests(unittest.TestCase):
+    def test_log_bundle_includes_update_log(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log = root / "network_guard.log"
+            log.write_text("main line\n", encoding="utf-8")
+            (root / "update.log").write_text("update line\n", encoding="utf-8")
+            archive = repairs.export_logs(log, "test", destination=root)
+            self.assertIsNotNone(archive)
+            names = zipfile.ZipFile(archive).namelist()
+            self.assertIn("update.log", names)
 
 
 class ModeTests(unittest.TestCase):

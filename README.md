@@ -6,7 +6,7 @@
 
 Windows 断网自动恢复工具：定时检测网络，断了按“从轻到重”自动修复有线和无线连接。
 
-当前版本 **0.2.0-beta.1** · [更新记录](CHANGELOG.md) · [与初始脚本对照](docs/LEGACY_REVIEW.md) · [安全说明](docs/SECURITY.md)
+当前版本 **0.2.0-beta.2** · [更新记录](CHANGELOG.md) · [与初始脚本对照](docs/LEGACY_REVIEW.md) · [安全说明](docs/SECURITY.md)
 
 ## 安装版（Setup.exe）
 
@@ -155,6 +155,7 @@ Get-ChildItem -Path "D:\NetworkGuard" -Recurse | Unblock-File
 - 启动检查默认开启，可在「守护设置 → 启动时检查更新」关闭；选择「跳过此版本」后，同一版本不再提示。
 - 源码运行（`python src/gui.py`）不支持自动安装，会提示改用安装包。
 - 更新失败会保留错误提示；已下载的临时文件会在后续启动时清理。
+- 更新全过程写入 `data\logs\update.log`（检查、选择、下载、校验、助手、安装退出码、重启），并随「遇到问题」日志包一起导出。
 
 ## 检查更新与更新通道
 
@@ -211,8 +212,8 @@ python src/build.py                                        # 目录 + ZIP + 安�
 改好 `src/app_info.py` 里的 `VERSION` 与 `CHANGELOG.md`，提交后打标签推送：
 
 ```powershell
-git tag -a v0.2.0-beta.1 -m "0.2.0-beta.1"
-git push origin v0.2.0-beta.1
+git tag -a v0.2.0-beta.2 -m "0.2.0-beta.2"
+git push origin v0.2.0-beta.2
 ```
 
 `.github/workflows/release.yml` 会在 **推送 `v*` 标签时自动**触发：跑测试、校验标签与版本一致、构建 ZIP 与安装包、生成 SHA-256，并创建 **预发行** Release（标签中含 `-beta`、`-alpha`、`-rc` 即判定为预发行）。标签必须与 `VERSION` 完全一致，否则工作流直接失败。程序内置的“检查 GitHub 更新”依赖这个 Release，只推送代码不算发布。
