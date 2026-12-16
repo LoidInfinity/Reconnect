@@ -54,7 +54,7 @@ class UpdateTests(unittest.TestCase):
             self.assertFalse(updates.select_release([dict(tag_name=version)])["available"])
 
     def test_api_success_and_errors(self):
-        with patch.object(updates, "urlopen", return_value=io.BytesIO(json.dumps([dict(tag_name="v0.2.0")]).encode())):
+        with patch.object(updates, "urlopen", return_value=io.BytesIO(json.dumps([dict(tag_name="v0.3.0")]).encode())):
             self.assertTrue(updates.check_updates()["available"])
         for error in (URLError("offline"), HTTPError("url", 403, "limit", {}, None)):
             with patch.object(updates, "urlopen", side_effect=error), self.assertRaises(RuntimeError):
