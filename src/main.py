@@ -61,6 +61,7 @@ _NETWORK_FIELD_RE = re.compile(
 )
 _DATACLASS_FIELD_RE = re.compile(r"(?i)\b(ssid|bssid|profile)='[^']*'")
 _PROFILE_LINE_RE = re.compile(r"(所有用户配置文件\s*:\s*)([^|]+)")
+_CONNECT_NAME_RE = re.compile(r"(?i)(wlan\s+connect\s+name=)(.+?)(?=\s+interface=|\s*$)")
 
 
 def redact(text: str) -> str:
@@ -82,6 +83,7 @@ def redact(text: str) -> str:
 		return f"{match.group(1)}<profile>"
 
 	text = _PROFILE_LINE_RE.sub(_mask_profile_line, text)
+	text = _CONNECT_NAME_RE.sub(r"\1<profile>", text)
 	text = _NETWORK_FIELD_RE.sub(lambda match: f"{match.group(1)}: <redacted>", text)
 	text = _DATACLASS_FIELD_RE.sub(lambda match: f"{match.group(1)}='<redacted>'", text)
 	return text
@@ -450,7 +452,7 @@ def run_command(command: list[str], logger: logging.Logger, timeout: int | None 
 	``env`` lets callers pass attacker-controlled strings as environment
 	variables instead of splicing them into a PowerShell script.
 	"""
-	logger.debug("执行命令: %s (超时: %s 秒)", " ".join(command), timeout or "无限")
+	logger.debug("执行命令: %s (超时: %s 秒)", redact(" ".join(command)), timeout or "无限")
 	if timeout is None:
 		return _execute(command, logger, None, env)
 
@@ -470,7 +472,7 @@ def run_command(command: list[str], logger: logging.Logger, timeout: int | None 
 	repairs.detect_sleep(logger, timeout, time.time() - started)
 
 	if thread.is_alive():
-		logger.warning("⚠ 命令超时 (%s 秒) 且子进程无响应，已放弃等待: %s", timeout, " ".join(command))
+		logger.warning("⚠ 命令超时 (%s 秒) 且子进程无响应，已放弃等待: %s", timeout, redact(" ".join(command)))
 		return subprocess.CompletedProcess(
 			args=command,
 			returncode=-1,
@@ -496,7 +498,7 @@ def _execute(command: list[str], logger: logging.Logger, timeout: int | None,
 			creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
 		)
 	except subprocess.TimeoutExpired:
-		logger.warning("命令执行超时 (%s 秒): %s", timeout, " ".join(command))
+		logger.warning("命令执行超时 (%s 秒): %s", timeout, redact(" ".join(command)))
 		return subprocess.CompletedProcess(
 			args=command,
 			returncode=-1,
@@ -742,6 +744,20 @@ def ping_reachable(logger: logging.Logger, timeout_seconds: int = 2) -> bool:
 	return False
 
 
+def _probe_opener():
+	"""Use Windows proxy settings only (ignore HTTP(S)_PROXY env vars)."""
+	import urllib.request
+
+	if sys.platform == "win32":
+		try:
+			proxies = urllib.request.getproxies_registry()
+		except Exception:
+			proxies = None
+		if proxies is not None:
+			return urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
+	return urllib.request.build_opener()
+
+
 def http_reachable(logger: logging.Logger, targets: Iterable[str], timeout_seconds: int = 4) -> bool:
 	"""应用层是否通；任一地址成功即视为在线。
 
@@ -757,7 +773,7 @@ def http_reachable(logger: logging.Logger, targets: Iterable[str], timeout_secon
 	for target in selected:
 		started = time.perf_counter()
 		try:
-			opener = urllib.request.build_opener()
+			opener = _probe_opener()
 			with opener.open(target, timeout=timeout_seconds) as response:
 				elapsed_ms = (time.perf_counter() - started) * 1000
 				# Dedicated 204 endpoints must not accept a portal/login page as online.
@@ -805,7 +821,7 @@ _RADIO_OFF_OUTPUT_RE = re.compile(
 
 def connect_wifi(profile_name: str, logger: logging.Logger, interface_name: str | None) -> bool:
 	if not is_safe_profile_name(profile_name):
-		logger.warning("跳过名称含控制字符的 Wi-Fi 配置：%s", display_name(profile_name))
+		logger.warning("跳过名称含控制字符的 Wi-Fi 配置：%s", mask_profile(profile_name))
 		return False
 	# 插上 USB 无线网卡后会有多个 WLAN 接口；此时 netsh 必须显式带
 	# interface=，否则直接返回 1“参数错误”。未指定网卡时逐块尝试。
@@ -813,10 +829,12 @@ def connect_wifi(profile_name: str, logger: logging.Logger, interface_name: str 
 		interfaces: list[str | None] = [interface_name]
 	else:
 		interfaces = list(dict.fromkeys(
-			item.name for item in get_wifi_interfaces(logger, None) if item.name)) or [None]
+			item.name for item in get_wifi_interfaces(logger, None) if item.name))
+		interfaces.sort(key=lambda name: (bool(re.search(r"\s\d+$", name)), len(name)))
+		interfaces = interfaces or [None]
 		if len(interfaces) > 1:
 			logger.info("检测到 %d 个 WLAN 接口，连接时逐个指定 interface。", len(interfaces))
-	logger.debug("发起 Wi-Fi 连接请求: %s", display_name(profile_name))
+	logger.debug("发起 Wi-Fi 连接请求: %s", mask_profile(profile_name))
 	last_returncode = None
 	for target_interface in interfaces:
 		command = ["netsh", "wlan", "connect", f"name={profile_name}"]
@@ -825,20 +843,20 @@ def connect_wifi(profile_name: str, logger: logging.Logger, interface_name: str 
 		completed = run_command(command, logger, timeout=15)
 		if completed.returncode == 0:
 			suffix = f" (网卡: {target_interface})" if target_interface else ""
-			logger.info("已发起连接请求: %s%s", display_name(profile_name), suffix)
+			logger.info("已发起连接请求: %s%s", mask_profile(profile_name), suffix)
 			return True
 		last_returncode = completed.returncode
 		output = f"{completed.stdout or ''}\n{completed.stderr or ''}"
 		if _RADIO_OFF_OUTPUT_RE.search(output):
 			logger.error(
 				"⛔ 系统报告无线接口电源关闭（无线电被关闭），连接请求被拒绝: %s",
-				display_name(profile_name),
+				mask_profile(profile_name),
 			)
 			return False
 		logger.debug("在网卡 %s 上连接失败 (返回码: %s)",
 			target_interface or "默认", completed.returncode)
 	logger.warning("尝试连接 Wi-Fi 配置失败: %s (返回码: %s)",
-		display_name(profile_name), last_returncode)
+		mask_profile(profile_name), last_returncode)
 	return False
 
 
@@ -882,6 +900,44 @@ def choose_profiles_to_try(
 		ordered.append(profile)
 	
 	return ordered
+
+
+def disconnect_duplicate_wifi(logger: logging.Logger, interfaces: list[WifiInterface],
+		keep_interface: str | None = None) -> list[str]:
+	"""Disconnect extra WLAN interfaces connected to the same SSID.
+
+	Two adapters on one SSID/subnet create duplicate default routes and can
+	make TLS fail with EOF/timeouts. Keep the configured or built-in adapter.
+	"""
+	connected = [item for item in interfaces if item.ssid and "已连接" in item.state]
+	groups: dict[str, list[WifiInterface]] = {}
+	for item in connected:
+		groups.setdefault(item.ssid.casefold(), []).append(item)
+	disconnected: list[str] = []
+	for ssid, items in groups.items():
+		if len(items) < 2:
+			continue
+		keep = None
+		if keep_interface:
+			keep = next((item for item in items if item.name.casefold() == keep_interface.casefold()), None)
+		if keep is None:
+			keep = sorted(items, key=lambda item: (
+				bool(re.search(r"\s\d+$", item.name)), len(item.name)))[0]
+		for item in items:
+			if item is keep:
+				continue
+			logger.warning(
+				"检测到多个 WLAN 接口同时连接 %s，断开多余接口 %s（保留 %s）。",
+				mask_profile(ssid), item.name, keep.name)
+			completed = run_command(
+				["netsh", "wlan", "disconnect", f"interface={item.name}"], logger, timeout=15)
+			if completed.returncode == 0:
+				logger.info("已断开重复的 WLAN 接口: %s", item.name)
+				disconnected.append(item.name)
+			else:
+				logger.warning("断开重复 WLAN 接口 %s 失败 (返回码: %s)",
+					item.name, completed.returncode)
+	return disconnected
 
 
 def recover_network(
@@ -1064,8 +1120,12 @@ def recover_network(
 	if interfaces:
 		logger.info(
 			"当前 Wi-Fi 状态: %s",
-			redact("; ".join(f"{item.name}={item.state}({item.ssid or 'no-ssid'})" for item in interfaces)),
+			"; ".join(
+				f"{item.name}={item.state}({'<redacted>' if item.ssid else 'no-ssid'})"
+				for item in interfaces
+			),
 		)
+		disconnect_duplicate_wifi(logger, interfaces, interface_name)
 	else:
 		logger.warning("未识别到可用的 Wi-Fi 网卡（netsh 可能已超时或网卡卡死）。")
 

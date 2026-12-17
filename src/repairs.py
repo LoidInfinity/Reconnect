@@ -152,6 +152,21 @@ def disable_system_proxy(logger) -> bool:
         return False
 
 
+PROXY_ENV_NAMES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "FTP_PROXY")
+
+
+def clear_proxy_environment(logger) -> list[str]:
+    """Remove proxy variables from this process (urllib reads them first)."""
+    removed: list[str] = []
+    for name in list(os.environ):
+        if name.upper() in PROXY_ENV_NAMES:
+            os.environ.pop(name, None)
+            removed.append(name)
+    if removed:
+        logger.info("已移除进程环境中的代理变量: %s", ", ".join(removed))
+    return removed
+
+
 def clear_proxy_settings(logger) -> bool:
     """Turn the system proxy off so traffic goes direct again.
 
@@ -161,10 +176,13 @@ def clear_proxy_settings(logger) -> bool:
     """
     global _last_proxy_cleanup_time
 
+    env_removed = clear_proxy_environment(logger)
     if winreg is None:
-        return False
+        return bool(env_removed)
     settings = get_system_proxy_settings()
     if not settings.get("ProxyEnable") and not settings.get("AutoConfigURL"):
+        if env_removed:
+            return True
         logger.info("当前未启用系统代理，无需清理。")
         return False
 

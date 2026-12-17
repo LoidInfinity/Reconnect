@@ -49,6 +49,11 @@ class NameSanitizerTests(unittest.TestCase):
         self.assertEqual(masked, main.mask_profile("SecretCafe"))
         self.assertNotEqual(masked, main.mask_profile("OtherCafe"))
 
+    def test_connect_command_profile_is_redacted(self):
+        text = main.redact("netsh wlan connect name=Secret Home interface=WLAN")
+        self.assertNotIn("Secret", text)
+        self.assertIn("name=<profile>", text)
+
     def test_netsh_profile_list_is_redacted(self):
         text = main.redact("所有用户配置文件 : SecretCafe | 所有用户配置文件 : <无>")
         self.assertNotIn("SecretCafe", text)

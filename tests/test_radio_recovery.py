@@ -170,9 +170,21 @@ class RadioHelperTests(unittest.TestCase):
              patch.object(main, "run_command", side_effect=[failure, success]) as run:
             self.assertTrue(main.connect_wifi("scut", self.logger, None))
         self.assertEqual(run.call_args_list[0][0][0],
-                         ["netsh", "wlan", "connect", "name=scut", "interface=WLAN 2"])
-        self.assertEqual(run.call_args_list[1][0][0],
                          ["netsh", "wlan", "connect", "name=scut", "interface=WLAN"])
+        self.assertEqual(run.call_args_list[1][0][0],
+                         ["netsh", "wlan", "connect", "name=scut", "interface=WLAN 2"])
+
+    def test_duplicate_wlan_interfaces_on_same_ssid_are_disconnected(self):
+        interfaces = [
+            main.WifiInterface(name="WLAN 2", state="已连接", ssid="Campus"),
+            main.WifiInterface(name="WLAN", state="已连接", ssid="Campus"),
+        ]
+        success = SimpleNamespace(returncode=0, stdout="", stderr="")
+        with patch.object(main, "run_command", return_value=success) as run:
+            disconnected = main.disconnect_duplicate_wifi(self.logger, interfaces)
+        self.assertEqual(disconnected, ["WLAN 2"])
+        self.assertEqual(run.call_args[0][0],
+                         ["netsh", "wlan", "disconnect", "interface=WLAN 2"])
 
 
     def test_explicit_interface_skips_interface_query(self):

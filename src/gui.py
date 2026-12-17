@@ -236,6 +236,8 @@ def _monitor_worker(config_path, config, logger):
     repair_stats = {"dns_repairs": 0, "proxy_cleanups": 0, "wired_repairs": 0,
                     "radio_repairs": 0, "radio_blocked": 0}
     last_heartbeat = time.monotonic()
+    next_portal_check = 0.0
+    portal_hint = None
     logger.info("守护已启动，检测间隔 %s 秒", config["interval"])
     if len(config.get("check_targets") or []) > 5:
         logger.warning("检测地址最多使用前 5 个，其余 %d 个会被忽略。",
@@ -286,9 +288,20 @@ def _monitor_worker(config_path, config, logger):
                 successes += int(online)
                 if online:
                     radio_alerted = False
-                elif repair_stats.get("radio_blocked") and not radio_alerted:
-                    emit("status", text="无线被系统关闭且无可用有线 · 请手动打开 Wi-Fi", tone="error")
-                    radio_alerted = True
+                    portal_hint = None
+                else:
+                    if time.monotonic() >= next_portal_check:
+                        next_portal_check = time.monotonic() + 300
+                        try:
+                            portal_url, detected = captive.detect_portal(timeout=2)
+                        except Exception:
+                            portal_url, detected = None, False
+                        portal_hint = portal_url if detected else None
+                        if portal_hint:
+                            logger.warning("检测到校园网认证页：%s（请点击侧边栏「校园网认证」登录）", portal_hint)
+                    if repair_stats.get("radio_blocked") and not radio_alerted:
+                        emit("status", text="无线被系统关闭且无可用有线 · 请手动打开 Wi-Fi", tone="error")
+                        radio_alerted = True
             interfaces = guard.get_wifi_interfaces(logger, config["interface"])
             emit("result", online=online, attempts=attempts, successes=successes, **repair_stats,
                  interfaces=[vars(item) for item in interfaces], checked=time.strftime("%H:%M:%S"))
@@ -298,6 +311,8 @@ def _monitor_worker(config_path, config, logger):
                             f"{latency_value:.0f} ms" if latency_value is not None else "未知")
             else:
                 logger.info("本轮检测：网络不可用")
+            if portal_hint and not online:
+                emit("status", text="疑似校园网认证 · 请点击「校园网认证」", tone="error")
         except Exception:
             logger.exception("检测发生异常，将在下一轮重试")
             emit("status", text="检测异常 · 请查看日志", tone="error")

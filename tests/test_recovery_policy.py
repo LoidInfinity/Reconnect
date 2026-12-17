@@ -2,6 +2,7 @@
 import argparse
 from contextlib import ExitStack
 import logging
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -17,6 +18,15 @@ class RecoveryPolicyTests(unittest.TestCase):
         self.logger = logging.getLogger("test.recovery_policy")
         self.logger.handlers = [logging.NullHandler()]
         self.logger.propagate = False
+
+    def test_proxy_environment_variables_are_removed(self):
+        with patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:7890",
+                                        "HTTPS_PROXY": "http://127.0.0.1:7890"}, clear=False), \
+             patch.object(repairs, "get_system_proxy_settings",
+                          return_value={"ProxyEnable": 0, "AutoConfigURL": None}):
+            self.assertTrue(repairs.clear_proxy_settings(self.logger))
+            self.assertNotIn("HTTP_PROXY", os.environ)
+            self.assertNotIn("HTTPS_PROXY", os.environ)
 
     def test_ping_does_not_override_failed_http(self):
         for targets in (list(main.DEFAULT_CHECK_TARGETS), []):
