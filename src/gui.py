@@ -300,6 +300,14 @@ def _monitor_worker(config_path, config, logger):
                             tun_hint = bool(diagnostics.get("tun_adapters"))
                         except Exception as exc:
                             logger.debug("网络诊断快照失败: %s", exc)
+                        if tun_hint and config.get("cleanup_proxy_on_disconnect", True):
+                            try:
+                                disabled_tun = guard.repairs.disable_proxy_tun_adapters(logger)
+                                if disabled_tun:
+                                    logger.warning("已自动禁用代理 TUN/TAP 网卡: %s",
+                                                   ", ".join(disabled_tun))
+                            except Exception as exc:
+                                logger.debug("自动禁用代理 TUN/TAP 失败: %s", exc)
                         try:
                             portal_url, detected = captive.detect_portal(timeout=2, logger=logger)
                         except Exception:
@@ -1172,7 +1180,7 @@ class GuardApp:
         self.switches = {}
         switch_widgets = []
         for index, (key, text) in enumerate((
-            ("cleanup_proxy_on_disconnect", "清理系统代理（代理工具失效导致的应用层断网）"),
+            ("cleanup_proxy_on_disconnect", "清理系统代理/TUN（代理工具失效导致的应用层断网）"),
             ("repair_dns_on_failure", "修复 DNS（清空缓存 + 网卡 DNS 回退自动获取）"),
             ("wired_recovery", "先修复有线连接（DHCP 续约，解决拿不到 IP 地址）"),
             ("wifi_recovery", "再重连已保存的 Wi-Fi（有线恢复不了才走这一步）"),

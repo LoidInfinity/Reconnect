@@ -44,6 +44,28 @@ class RecoveryPolicyTests(unittest.TestCase):
                                for output in outputs]
             result = repairs.network_diagnostics(self.logger)
         self.assertEqual(result["tun_adapters"], ["Meta"])
+    def test_proxy_tun_adapter_is_disabled_when_proxy_was_cleaned(self):
+        adapter = json.dumps([{"Name": "cfw-tap", "Description": "TAP-Windows Adapter V9",
+                               "Status": "Up", "InterfaceIndex": 7,
+                               "HasDefaultRoute": True}])
+        with patch.object(repairs, "_run") as run:
+            run.side_effect = [
+                SimpleNamespace(returncode=0, stdout=adapter, stderr=""),
+                SimpleNamespace(returncode=0, stdout="", stderr=""),
+            ]
+            disabled = repairs.disable_proxy_tun_adapters(self.logger)
+        self.assertEqual(disabled, ["cfw-tap"])
+        command = run.call_args_list[1][0][0][-1]
+        self.assertIn("Disable-NetAdapter -InterfaceIndex 7", command)
+
+    def test_disconnected_tun_without_route_is_not_disabled(self):
+        adapter = json.dumps([{"Name": "cfw-tap", "Description": "TAP-Windows Adapter V9",
+                               "Status": "Disconnected", "InterfaceIndex": 7,
+                               "HasDefaultRoute": False}])
+        with patch.object(repairs, "_run") as run:
+            run.return_value = SimpleNamespace(returncode=0, stdout=adapter, stderr="")
+            self.assertEqual(repairs.disable_proxy_tun_adapters(self.logger), [])
+        run.assert_called_once()
     def test_proxy_environment_variables_are_removed(self):
         with patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:7890",
                                         "HTTPS_PROXY": "http://127.0.0.1:7890"}, clear=False), \

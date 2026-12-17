@@ -6,7 +6,7 @@
 
 Windows 断网自动恢复工具：定时检测网络，断了按“从轻到重”自动修复有线和无线连接。
 
-当前版本 **0.3.0-rc.2** · [更新记录](CHANGELOG.md) · [与初始脚本对照](docs/LEGACY_REVIEW.md) · [安全说明](docs/SECURITY.md)
+当前版本 **0.3.0-rc.3** · [更新记录](CHANGELOG.md) · [与初始脚本对照](docs/LEGACY_REVIEW.md) · [安全说明](docs/SECURITY.md)
 
 ## 安装版（Setup.exe）
 
@@ -107,6 +107,7 @@ Get-ChildItem -Path "D:\NetworkGuard" -Recurse | Unblock-File
 - **ping 通不算恢复**：代理失效时 ping 依然通，是否在线一律以 HTTP(S) 判定；`无法访问目标主机` 这类回复也不算 ping 通。
 - 代理清理与网卡重置分别有 60 秒、300 秒冷却；有线重置、第 6 步与关闭网卡节能需管理员权限，无线电恢复不需要。
 - 清理系统代理时会同时移除进程环境变量里的 `HTTP_PROXY/HTTPS_PROXY/ALL_PROXY`；HTTP 探测只遵循 Windows 系统代理设置，避免被环境代理误导。
+- 清理后 HTTP 仍失败时，会自动禁用本地代理 TUN/TAP 网卡（`cfw-tap`、`Clash`、`Mihomo`、`Meta`、`Wintun` 等，使用管理员权限），让流量回退直连；之后每 5 分钟诊断仍发现 TUN 会再次自动禁用，不需要用户手动关闭代理工具。若要重新使用代理，需要在代理工具里重新开启 TUN/系统代理。
 - 恢复时只保留一个 WLAN 接口：优先沿用当前已连接的接口（或配置指定），断开其余已联网的 WLAN 接口（同 SSID 或不同 SSID 都处理）；连接候选配置时固定使用保留接口，避免双默认路由。
 - 断网时每 5 分钟记录一次诊断快照：全部网卡（含 TUN/VPN 虚拟网卡）、默认路由、WinHTTP 代理、本地代理端口监听进程与环境代理变量；发现 TUN 网卡时界面提示退出代理工具。
 - 部分检测地址失败但仍有地址成功时，按策略不重置网络；但会写入 WARNING（含失败地址和错误）并在界面显示「网络可用 · N 个检测地址失败」。
@@ -228,8 +229,8 @@ python src/build.py                                        # 目录 + ZIP + 安�
 改好 `src/app_info.py` 里的 `VERSION` 与 `CHANGELOG.md`，提交后打标签推送：
 
 ```powershell
-git tag -a v0.3.0-rc.2 -m "0.3.0-rc.2"
-git push origin v0.3.0-rc.2
+git tag -a v0.3.0-rc.3 -m "0.3.0-rc.3"
+git push origin v0.3.0-rc.3
 ```
 
 `.github/workflows/release.yml` 会在 **推送 `v*` 标签时自动**触发：跑测试、校验标签与版本一致、构建 ZIP 与安装包、生成 SHA-256，并创建 **预发行** Release（标签中含 `-beta`、`-alpha`、`-rc` 即判定为预发行）。标签必须与 `VERSION` 完全一致，否则工作流直接失败。程序内置的“检查 GitHub 更新”依赖这个 Release，只推送代码不算发布。

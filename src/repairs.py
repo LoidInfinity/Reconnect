@@ -326,6 +326,66 @@ def network_diagnostics(logger) -> dict[str, Any]:
     return result
 
 
+def get_proxy_tun_adapters(logger) -> list[dict[str, Any]]:
+    """Adapters created by local proxy tools (Clash Cfw/Mihomo/Meta)."""
+    script = (
+        "Get-NetAdapter | Where-Object { $_.Name -match "
+        "'(?i)cfw-tap|clash|mihomo|meta|wintun' } | ForEach-Object { "
+        "$route = Get-NetRoute -InterfaceIndex $_.ifIndex "
+        "-DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | "
+        "Select-Object -First 1; [pscustomobject]@{ Name = $_.Name; "
+        "Description = $_.InterfaceDescription; Status = $_.Status; "
+        "InterfaceIndex = $_.ifIndex; HasDefaultRoute = [bool]$route } } | "
+        "ConvertTo-Json -Compress"
+    )
+    completed = _run(["powershell", "-NoProfile", "-Command", script], logger, 15)
+    raw = (completed.stdout or "").strip()
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        logger.debug("解析代理 TUN 网卡失败: %s", exc)
+        return []
+    return parsed if isinstance(parsed, list) else [parsed]
+
+
+def disable_proxy_tun_adapters(logger) -> list[str]:
+    """Disable active proxy TUN/TAP adapters so traffic falls back to direct.
+
+    Called only when a local proxy was just cleaned and HTTP still fails.
+    Normal VPN products (WireGuard/OpenVPN) are not matched unless they use
+    the proxy-specific adapter names above.
+    """
+    disabled: list[str] = []
+    for item in get_proxy_tun_adapters(logger):
+        status = str(item.get("Status") or "")
+        if status.lower() in ("disconnected", "disabled") and not item.get("HasDefaultRoute"):
+            continue
+        try:
+            index = int(item.get("InterfaceIndex"))
+        except (TypeError, ValueError):
+            continue
+        name = str(item.get("Name") or "?")
+        description = str(item.get("Description") or "")
+        logger.warning(
+            "检测到代理 TUN/TAP 网卡 %s (%s, %s)，自动禁用以恢复直连。",
+            name, description, status,
+        )
+        completed = _run(
+            ["powershell", "-NoProfile", "-Command",
+             f"Disable-NetAdapter -InterfaceIndex {index} -Confirm:$false"],
+            logger, 15,
+        )
+        if completed.returncode == 0:
+            logger.info("✓ 已自动禁用代理 TUN/TAP 网卡: %s", name)
+            disabled.append(name)
+        else:
+            logger.warning("禁用代理 TUN/TAP 网卡 %s 失败 (返回码: %s)",
+                name, completed.returncode)
+    return disabled
+
+
 # --------------------------------------------------------------------- DNS
 
 

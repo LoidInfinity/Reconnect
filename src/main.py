@@ -144,6 +144,7 @@ class SafeFormatter(logging.Formatter):
 _last_probe: dict[str, Any] = {"ms": None, "target": None, "at": None}
 _last_probe_results: list[dict[str, Any]] = []
 _last_partial_warning_at = 0.0
+_tun_disable_retry = {"until": 0.0}
 
 
 def last_probe_results() -> list[dict[str, Any]]:
@@ -381,7 +382,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
 	parser.add_argument(
 		"--no-cleanup-proxy",
 		action="store_true",
-		help="断网时不清理系统代理（默认会关闭系统代理，修复代理工具失效导致的断网）。",
+		help="断网时不清理系统代理/TUN（默认会关闭系统代理并禁用本地代理 TUN/TAP 网卡，修复代理工具失效导致的断网）。",
 	)
 	parser.add_argument(
 		"--no-repair-dns",
@@ -1103,13 +1104,28 @@ def recover_network(
 	# 2) 系统代理：代理工具退出后 Windows 仍指向失效端口
 	if cleanup_proxy:
 		repaired = True
-		if repairs.clear_proxy_settings(logger):
+		cleaned = repairs.clear_proxy_settings(logger)
+		if cleaned:
 			time.sleep(2)
 			if is_internet_reachable(logger, check_targets):
 				if repair_stats is not None:
 					repair_stats["proxy_cleanups"] = repair_stats.get("proxy_cleanups", 0) + 1
 				logger.info("✓ 清理系统代理后网络已恢复。")
 				return True
+		if cleaned or time.time() < _tun_disable_retry["until"]:
+			disabled_tun = repairs.disable_proxy_tun_adapters(logger)
+			if disabled_tun:
+				_tun_disable_retry["until"] = time.time() + 120
+				if repair_stats is not None:
+					repair_stats["tun_cleanups"] = repair_stats.get("tun_cleanups", 0) + len(disabled_tun)
+				time.sleep(2)
+				if is_internet_reachable(logger, check_targets):
+					if repair_stats is not None:
+						repair_stats["proxy_cleanups"] = repair_stats.get("proxy_cleanups", 0) + 1
+					logger.info("✓ 禁用代理 TUN/TAP 网卡后网络已恢复。")
+					return True
+				logger.warning("已禁用代理 TUN/TAP 网卡 %s，但 HTTP 仍不可用，继续后续恢复。",
+					", ".join(disabled_tun))
 
 	# 应用层修完再判定一次，避免白连一次 Wi-Fi
 	if repaired:
@@ -1325,7 +1341,7 @@ def output_startup_diagnostics(args: argparse.Namespace, logger: logging.Logger)
 		logger.warning("  - 未找到任何已保存的 Wi-Fi 配置")
 	
 	logger.info("恢复策略:")
-	logger.info("  - 系统代理清理: %s", "启用（断网时关闭系统代理）" if args.cleanup_proxy else "禁用")
+	logger.info("  - 系统代理/TUN 清理: %s", "启用（断网时关闭系统代理并禁用代理 TUN/TAP）" if args.cleanup_proxy else "禁用")
 	logger.info("  - DNS 故障修复: %s", "启用（清空缓存 + 网卡 DNS 回退 DHCP）" if args.repair_dns else "禁用")
 	logger.info("  - Wi-Fi 重连恢复: %s", "启用" if args.wifi_recovery else "禁用（有线环境）")
 	logger.info("  - 无线电恢复: %s", "启用（无线被关闭时自动打开）" if getattr(args, "radio_recovery", True) else "禁用")
