@@ -142,6 +142,32 @@ class SafeFormatter(logging.Formatter):
 # Result of the last successful HTTP probe, shown in per-cycle logs and used by
 # the latency chart window.
 _last_probe: dict[str, Any] = {"ms": None, "target": None, "at": None}
+_last_probe_results: list[dict[str, Any]] = []
+_last_partial_warning_at = 0.0
+
+
+def last_probe_results() -> list[dict[str, Any]]:
+	return [dict(item) for item in _last_probe_results]
+
+
+def probe_failure_warning(logger: logging.Logger) -> int:
+	"""Log (rate-limited) targets that failed while another one succeeded."""
+	global _last_partial_warning_at
+
+	failed = [item for item in _last_probe_results if not item.get("ok")]
+	if not failed:
+		return 0
+	now = time.time()
+	if now - _last_partial_warning_at >= 60:
+		_last_partial_warning_at = now
+		details = "; ".join(
+			f"{item.get('target')} ({(item.get('error') or '未知错误')[:120]})" for item in failed
+		)
+		logger.warning(
+			"部分检测地址失败但仍判定在线（按策略不重置网络）: %d 个失败 -> %s",
+			len(failed), details,
+		)
+	return len(failed)
 
 
 def last_latency_ms() -> float | None:
@@ -768,8 +794,10 @@ def http_reachable(logger: logging.Logger, targets: Iterable[str], timeout_secon
 	import urllib.request
 
 	_last_probe.update(ms=None, target=None, at=None)
+	_last_probe_results.clear()
 	selected = latency.effective_targets(targets) or list(DEFAULT_CHECK_TARGETS)
 	online = False
+	results: list[dict[str, Any]] = []
 	for target in selected:
 		started = time.perf_counter()
 		try:
@@ -781,18 +809,26 @@ def http_reachable(logger: logging.Logger, targets: Iterable[str], timeout_secon
 					if response.status == 204 and response.geturl() == target:
 						_record_probe(target, elapsed_ms, logger)
 						online = True
+						results.append({"target": target, "ok": True, "ms": elapsed_ms})
 					else:
 						logger.debug("联网探测未返回原地址的 204：%s", target)
 						latency.record_latency(target, None, False)
+						results.append({"target": target, "ok": False,
+							"error": f"非原地址的 HTTP {getattr(response, 'status', '?')}"})
 					continue
 				if 200 <= getattr(response, "status", 200) < 400:
 					_record_probe(target, elapsed_ms, logger)
 					online = True
+					results.append({"target": target, "ok": True, "ms": elapsed_ms})
 				else:
 					latency.record_latency(target, None, False)
+					results.append({"target": target, "ok": False,
+						"error": f"HTTP {getattr(response, 'status', 0)}"})
 		except Exception as exc:  # noqa: BLE001
 			logger.debug("HTTP 检测失败: %s, %s", target, exc)
 			latency.record_latency(target, None, False)
+			results.append({"target": target, "ok": False, "error": str(exc)})
+	_last_probe_results[:] = results
 	return online
 
 
@@ -828,9 +864,14 @@ def connect_wifi(profile_name: str, logger: logging.Logger, interface_name: str 
 	if interface_name:
 		interfaces: list[str | None] = [interface_name]
 	else:
-		interfaces = list(dict.fromkeys(
-			item.name for item in get_wifi_interfaces(logger, None) if item.name))
-		interfaces.sort(key=lambda name: (bool(re.search(r"\s\d+$", name)), len(name)))
+		wifi_items = get_wifi_interfaces(logger, None)
+		connected_names = {
+			item.name for item in wifi_items
+			if getattr(item, "ssid", None) and "已连接" in getattr(item, "state", "")
+		}
+		interfaces = list(dict.fromkeys(item.name for item in wifi_items if item.name))
+		interfaces.sort(key=lambda name: (
+			name not in connected_names, bool(re.search(r"\s\d+$", name)), len(name)))
 		interfaces = interfaces or [None]
 		if len(interfaces) > 1:
 			logger.info("检测到 %d 个 WLAN 接口，连接时逐个指定 interface。", len(interfaces))
@@ -904,39 +945,38 @@ def choose_profiles_to_try(
 
 def disconnect_duplicate_wifi(logger: logging.Logger, interfaces: list[WifiInterface],
 		keep_interface: str | None = None) -> list[str]:
-	"""Disconnect extra WLAN interfaces connected to the same SSID.
+	"""Leave at most one WLAN interface connected.
 
-	Two adapters on one SSID/subnet create duplicate default routes and can
-	make TLS fail with EOF/timeouts. Keep the configured or built-in adapter.
+	Two WLAN adapters connected to the same or different SSIDs create multiple
+	default routes; TLS then fails randomly with EOF/timeouts. Keep the
+	configured/preferred adapter and disconnect the rest.
 	"""
-	connected = [item for item in interfaces if item.ssid and "已连接" in item.state]
-	groups: dict[str, list[WifiInterface]] = {}
-	for item in connected:
-		groups.setdefault(item.ssid.casefold(), []).append(item)
+	connected = [
+		item for item in interfaces
+		if getattr(item, "ssid", None) and "已连接" in getattr(item, "state", "")
+	]
+	if len(connected) < 2:
+		return []
+	keep = None
+	if keep_interface:
+		keep = next((item for item in connected
+			if item.name.casefold() == keep_interface.casefold()), None)
+	if keep is None:
+		keep = sorted(connected, key=lambda item: (
+			bool(re.search(r"\s\d+$", item.name)), len(item.name)))[0]
 	disconnected: list[str] = []
-	for ssid, items in groups.items():
-		if len(items) < 2:
+	for item in connected:
+		if item is keep:
 			continue
-		keep = None
-		if keep_interface:
-			keep = next((item for item in items if item.name.casefold() == keep_interface.casefold()), None)
-		if keep is None:
-			keep = sorted(items, key=lambda item: (
-				bool(re.search(r"\s\d+$", item.name)), len(item.name)))[0]
-		for item in items:
-			if item is keep:
-				continue
-			logger.warning(
-				"检测到多个 WLAN 接口同时连接 %s，断开多余接口 %s（保留 %s）。",
-				mask_profile(ssid), item.name, keep.name)
-			completed = run_command(
-				["netsh", "wlan", "disconnect", f"interface={item.name}"], logger, timeout=15)
-			if completed.returncode == 0:
-				logger.info("已断开重复的 WLAN 接口: %s", item.name)
-				disconnected.append(item.name)
-			else:
-				logger.warning("断开重复 WLAN 接口 %s 失败 (返回码: %s)",
-					item.name, completed.returncode)
+		logger.warning("检测到多个 WLAN 接口同时联网，断开 %s（保留 %s）。", item.name, keep.name)
+		completed = run_command(
+			["netsh", "wlan", "disconnect", f"interface={item.name}"], logger, timeout=15)
+		if completed.returncode == 0:
+			logger.info("已断开多余的 WLAN 接口: %s", item.name)
+			disconnected.append(item.name)
+		else:
+			logger.warning("断开多余 WLAN 接口 %s 失败 (返回码: %s)",
+				item.name, completed.returncode)
 	return disconnected
 
 
@@ -1117,6 +1157,21 @@ def recover_network(
 		logger.warning("Ping 可达但 HTTP 检测仍失败，继续执行允许的 Wi-Fi 恢复，不将 ping 成功视为网络恢复。")
 
 	interfaces = get_wifi_interfaces(logger, interface_name)
+	connected_interfaces = [
+		item for item in interfaces
+		if getattr(item, "ssid", None) and "已连接" in getattr(item, "state", "")
+	]
+	if interface_name:
+		recovery_interface = interface_name
+	elif connected_interfaces:
+		# Stay on the adapter that is already associated instead of waking a
+		# second one; this avoids a second default route during recovery.
+		recovery_interface = connected_interfaces[0].name
+	elif interfaces:
+		recovery_interface = sorted(interfaces, key=lambda item: (
+			bool(re.search(r"\s\d+$", item.name)), len(item.name)))[0].name
+	else:
+		recovery_interface = None
 	if interfaces:
 		logger.info(
 			"当前 Wi-Fi 状态: %s",
@@ -1125,7 +1180,8 @@ def recover_network(
 				for item in interfaces
 			),
 		)
-		disconnect_duplicate_wifi(logger, interfaces, interface_name)
+		logger.info("恢复使用 WLAN 接口: %s", recovery_interface or "默认")
+		disconnect_duplicate_wifi(logger, interfaces, recovery_interface)
 	else:
 		logger.warning("未识别到可用的 Wi-Fi 网卡（netsh 可能已超时或网卡卡死）。")
 
@@ -1181,7 +1237,7 @@ def recover_network(
 		remaining_time = int(deadline - time.time())
 		logger.info("[%d/%d] 尝试连接 Wi-Fi 配置: %s (剩余时间: %d 秒)", idx, len(candidates), mask_profile(profile_name), remaining_time)
 		
-		if not connect_wifi(profile_name, logger, interface_name):
+		if not connect_wifi(profile_name, logger, recovery_interface):
 			logger.debug("配置 %s 连接请求发送失败，跳过", mask_profile(profile_name))
 			continue
 
@@ -1328,6 +1384,7 @@ def monitor_loop(args: argparse.Namespace, logger: logging.Logger) -> None:
 			if online:
 				latency_text = f"{last_latency_ms():.0f} ms" if last_latency_ms() is not None else "未知"
 				logger.info("本轮检测：网络可用 · 延迟 %s", latency_text)
+				probe_failure_warning(logger)
 				if last_online is not True:
 					logger.info("网络状态恢复为正常。")
 				last_online = True

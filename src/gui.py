@@ -238,6 +238,7 @@ def _monitor_worker(config_path, config, logger):
     last_heartbeat = time.monotonic()
     next_portal_check = 0.0
     portal_hint = None
+    tun_hint = False
     logger.info("守护已启动，检测间隔 %s 秒", config["interval"])
     if len(config.get("check_targets") or []) > 5:
         logger.warning("检测地址最多使用前 5 个，其余 %d 个会被忽略。",
@@ -289,11 +290,18 @@ def _monitor_worker(config_path, config, logger):
                 if online:
                     radio_alerted = False
                     portal_hint = None
+                    tun_hint = False
                 else:
                     if time.monotonic() >= next_portal_check:
                         next_portal_check = time.monotonic() + 300
+                        tun_hint = False
                         try:
-                            portal_url, detected = captive.detect_portal(timeout=2)
+                            diagnostics = guard.repairs.network_diagnostics(logger)
+                            tun_hint = bool(diagnostics.get("tun_adapters"))
+                        except Exception as exc:
+                            logger.debug("网络诊断快照失败: %s", exc)
+                        try:
+                            portal_url, detected = captive.detect_portal(timeout=2, logger=logger)
                         except Exception:
                             portal_url, detected = None, False
                         portal_hint = portal_url if detected else None
@@ -311,8 +319,13 @@ def _monitor_worker(config_path, config, logger):
                             f"{latency_value:.0f} ms" if latency_value is not None else "未知")
             else:
                 logger.info("本轮检测：网络不可用")
-            if portal_hint and not online:
+            failure_count = guard.probe_failure_warning(logger) if online else 0
+            if not online and tun_hint:
+                emit("status", text="检测到 VPN/TUN 虚拟网卡 · 请退出代理工具", tone="error")
+            elif portal_hint and not online:
                 emit("status", text="疑似校园网认证 · 请点击「校园网认证」", tone="error")
+            elif online and failure_count:
+                emit("status", text=f"网络可用 · {failure_count} 个检测地址失败", tone="warn")
         except Exception:
             logger.exception("检测发生异常，将在下一轮重试")
             emit("status", text="检测异常 · 请查看日志", tone="error")
@@ -1644,7 +1657,7 @@ class GuardApp:
             self.root.destroy()
 
     def set_status(self, text, tone):
-        self.status.configure(text="●  " + text, fg={"ok": "#15803d", "error": "#dc2626", "busy": BLUE}.get(tone, MUTED))
+        self.status.configure(text="●  " + text, fg={"ok": "#15803d", "error": "#dc2626", "busy": BLUE, "warn": "#b45309"}.get(tone, MUTED))
 
     def show_interfaces(self, interfaces):
         self.network.configure(text="  /  ".join(f"{x['name']} · {x.get('ssid') or x['state']} · 信号 {x.get('signal') or '—'}" for x in interfaces) or "未识别到可用 Wi-Fi 网卡 · 请检查无线开关或系统权限")

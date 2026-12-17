@@ -1,11 +1,13 @@
 """Regression coverage for ICMP reachable but application traffic broken."""
 import argparse
 from contextlib import ExitStack
+import json
 import logging
 import os
 from pathlib import Path
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import gui
@@ -19,6 +21,29 @@ class RecoveryPolicyTests(unittest.TestCase):
         self.logger.handlers = [logging.NullHandler()]
         self.logger.propagate = False
 
+    def test_partial_failure_is_counted_without_going_offline(self):
+        main._last_probe_results[:] = [
+            {"target": "https://a.example", "ok": False, "error": "SSL EOF"},
+            {"target": "https://b.example", "ok": True},
+        ]
+        with patch.object(main.time, "time", return_value=1000.0):
+            self.assertEqual(main.probe_failure_warning(self.logger), 1)
+            self.assertEqual(main.probe_failure_warning(self.logger), 1)
+
+    def test_network_diagnostics_surfaces_tun_adapter(self):
+        adapter = json.dumps([{"Name": "Meta", "Description": "Wintun Userspace Tunnel",
+                               "Status": "Up", "MediaType": "Tunnel", "IP": "198.18.0.1",
+                               "Gateway": "198.18.0.1"}])
+        routes = json.dumps([{"Interface": "Meta", "NextHop": "198.18.0.1",
+                              "RouteMetric": 0, "InterfaceMetric": 5}])
+        listeners = json.dumps([{"Address": "127.0.0.1", "Port": 7890,
+                                 "PID": 1234, "Process": "clash"}])
+        outputs = [adapter, routes, "当前 WinHTTP 代理设置:", listeners]
+        with patch.object(repairs, "_run") as run:
+            run.side_effect = [SimpleNamespace(returncode=0, stdout=output, stderr="")
+                               for output in outputs]
+            result = repairs.network_diagnostics(self.logger)
+        self.assertEqual(result["tun_adapters"], ["Meta"])
     def test_proxy_environment_variables_are_removed(self):
         with patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:7890",
                                         "HTTPS_PROXY": "http://127.0.0.1:7890"}, clear=False), \

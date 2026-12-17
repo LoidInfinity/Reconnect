@@ -94,7 +94,7 @@ def _looks_like_portal(url: str, body: bytes) -> bool:
     return False
 
 
-def detect_portal(timeout: float = 3.0, probe=None):
+def detect_portal(timeout: float = 3.0, probe=None, logger=None):
     """Return ``(url, detected)`` for the best page to open.
 
     ``probe`` is injectable for tests and must return the dict shape used by
@@ -102,13 +102,20 @@ def detect_portal(timeout: float = 3.0, probe=None):
     """
     opener = build_opener(_NoRedirect)
     call = probe or (lambda url, seconds: _probe(opener, url, seconds))
-    for _label, url in CANDIDATES:
+    for label, url in CANDIDATES:
         result = call(url, timeout)
         location = result.get("location")
+        if logger is not None:
+            logger.debug(
+                "认证页探测 %s: status=%s location=%s error=%s",
+                label, result.get("status"), location, result.get("error") or "",
+            )
         if location:
             target = urljoin(url, location)
             if not _is_check_url(target):
                 return target, True
         if result.get("status") == 200 and _looks_like_portal(url, result.get("body", b"")):
             return url, True
+    if logger is not None:
+        logger.info("未发现校园网认证页（%d 个 HTTP 探测地址均无认证跳转）", len(CANDIDATES))
     return CANDIDATES[0][1], False

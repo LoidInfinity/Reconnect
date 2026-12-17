@@ -15,6 +15,7 @@ import atexit
 import ctypes
 import json
 import os
+import re
 import socket
 import sys
 import time
@@ -153,6 +154,9 @@ def disable_system_proxy(logger) -> bool:
 
 
 PROXY_ENV_NAMES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "FTP_PROXY")
+_TUN_ADAPTER_RE = re.compile(
+    r"(?i)(\btun\b|wintun|wireguard|openvpn|tap|clash|mihomo|\bvpn\b)"
+)
 
 
 def clear_proxy_environment(logger) -> list[str]:
@@ -207,6 +211,119 @@ def clear_proxy_settings(logger) -> bool:
         logger.info("✓ 已清理系统代理设置（ProxyEnable=0，PAC 已清空），流量改为直连。")
         return True
     return False
+
+
+def network_diagnostics(logger) -> dict[str, Any]:
+    """Log a broad snapshot that makes proxy/TUN/multi-route faults visible.
+
+    Unlike the routing code, this deliberately includes virtual and TUN
+    adapters: a stale Clash/Mihomo TUN adapter can break TLS while DNS and
+    ICMP still work, and the normal physical-adapter query filters it out.
+    """
+    result: dict[str, Any] = {
+        "adapters": [], "tun_adapters": [], "default_routes": [], "listeners": [],
+    }
+    env_proxy = {
+        name: value for name, value in os.environ.items()
+        if name.upper() in PROXY_ENV_NAMES
+    }
+    logger.info(
+        "诊断快照：环境代理变量=%s",
+        ", ".join(f"{name}={value}" for name, value in env_proxy.items()) if env_proxy else "无",
+    )
+
+    adapter_script = (
+        "Get-NetAdapter | ForEach-Object { "
+        "$ip = Get-NetIPAddress -InterfaceIndex $_.ifIndex -AddressFamily IPv4 "
+        "-ErrorAction SilentlyContinue | Select-Object -First 1; "
+        "$gw = Get-NetRoute -InterfaceIndex $_.ifIndex -DestinationPrefix '0.0.0.0/0' "
+        "-ErrorAction SilentlyContinue | Select-Object -First 1; "
+        "[pscustomobject]@{ Name = $_.Name; Description = $_.InterfaceDescription; "
+        "Status = $_.Status; MediaType = $_.MediaType; IP = $ip.IPAddress; Gateway = $gw.NextHop } "
+        "} | ConvertTo-Json -Compress -Depth 3"
+    )
+    completed = _run(["powershell", "-NoProfile", "-Command", adapter_script], logger, 20)
+    raw = (completed.stdout or "").strip()
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            adapters = parsed if isinstance(parsed, list) else [parsed]
+            result["adapters"] = adapters
+            for item in adapters:
+                description = str(item.get("Description") or "")
+                name = str(item.get("Name") or "")
+                logger.info(
+                    "诊断：网卡 %s | %s | %s | %s | IP=%s | 网关=%s",
+                    name, description, item.get("Status"), item.get("MediaType"),
+                    item.get("IP"), item.get("Gateway"),
+                )
+                if _TUN_ADAPTER_RE.search(f"{name} {description}"):
+                    result["tun_adapters"].append(name)
+            if result["tun_adapters"]:
+                logger.warning(
+                    "诊断：检测到 VPN/TUN 虚拟网卡: %s；若断网请退出 Clash/Mihomo "
+                    "并关闭 TUN/系统代理后再试。",
+                    ", ".join(result["tun_adapters"]),
+                )
+        except (TypeError, ValueError) as exc:
+            logger.warning("诊断：解析网卡列表失败: %s", exc)
+    else:
+        logger.warning("诊断：未能获取网卡列表 (返回码: %s)", completed.returncode)
+
+    route_script = (
+        "Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | "
+        "ForEach-Object { $a = Get-NetAdapter -InterfaceIndex $_.ifIndex "
+        "-ErrorAction SilentlyContinue; [pscustomobject]@{ Interface = $a.Name; "
+        "Description = $a.InterfaceDescription; NextHop = $_.NextHop; "
+        "RouteMetric = $_.RouteMetric; InterfaceMetric = $_.InterfaceMetric } } | "
+        "ConvertTo-Json -Compress"
+    )
+    completed = _run(["powershell", "-NoProfile", "-Command", route_script], logger, 20)
+    raw = (completed.stdout or "").strip()
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            routes = parsed if isinstance(parsed, list) else [parsed]
+            result["default_routes"] = routes
+            for item in routes:
+                logger.info(
+                    "诊断：默认路由 接口=%s 网关=%s 路由跃点=%s 接口跃点=%s",
+                    item.get("Interface"), item.get("NextHop"),
+                    item.get("RouteMetric"), item.get("InterfaceMetric"),
+                )
+        except (TypeError, ValueError) as exc:
+            logger.warning("诊断：解析默认路由失败: %s", exc)
+
+    try:
+        completed = _run(["netsh", "winhttp", "show", "proxy"], logger, 10)
+        output = (completed.stdout or completed.stderr or "").strip()
+        logger.info("诊断：WinHTTP 代理: %s", output.replace("\r\n", " | ") or "(无输出)")
+    except Exception as exc:  # noqa: BLE001 - diagnostics must never abort recovery
+        logger.debug("诊断：读取 WinHTTP 代理失败: %s", exc)
+
+    listener_script = (
+        "$ports = 7890,7891,1080,10808,10809,2080,8888; "
+        "Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | "
+        "Where-Object { $ports -contains $_.LocalPort } | ForEach-Object { "
+        "$p = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue; "
+        "[pscustomobject]@{ Address = $_.LocalAddress; Port = $_.LocalPort; "
+        "PID = $_.OwningProcess; Process = $p.ProcessName } } | ConvertTo-Json -Compress"
+    )
+    completed = _run(["powershell", "-NoProfile", "-Command", listener_script], logger, 15)
+    raw = (completed.stdout or "").strip()
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            listeners = parsed if isinstance(parsed, list) else [parsed]
+            result["listeners"] = listeners
+            for item in listeners:
+                logger.info(
+                    "诊断：本地代理端口 %s:%s 监听进程=%s (PID %s)",
+                    item.get("Address"), item.get("Port"), item.get("Process"), item.get("PID"),
+                )
+        except (TypeError, ValueError):
+            pass
+    return result
 
 
 # --------------------------------------------------------------------- DNS
