@@ -938,6 +938,16 @@ class GuardApp:
         except (ValueError, OSError, TypeError, KeyError) as exc:
             self.config_error = str(exc)
             self.config = read_settings(BASE / "__unused_defaults__.json")
+        if FROZEN:
+            restored = updater.restore_channel_after_update(
+                self.config.get("update_channel", "stable"), VERSION)
+            if restored != self.config.get("update_channel"):
+                self.config["update_channel"] = restored
+                try:
+                    save_settings(config_path, validate_settings(self.config))
+                except (ValueError, OSError):
+                    pass
+                updater.log_update(f"更新后恢复检查更新渠道: {restored}")
         # 隐藏名单单独存在 config/hidden_wifi.txt（已被 .gitignore 排除），
         # 不再写进主配置；旧配置里的 hidden_profiles 自动迁移一次。
         self.hidden_file = hidden_profiles_path()

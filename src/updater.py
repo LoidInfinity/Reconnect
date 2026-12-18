@@ -19,13 +19,14 @@ from datetime import datetime
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-from app_info import DATA_DIR
+from app_info import DATA_DIR, VERSION
 
 MAX_BYTES = 300 * 1024 * 1024
 CHUNK = 64 * 1024
 WORKDIR_PREFIX = "NetworkGuard-update-"
 UPDATE_LOG = DATA_DIR / "logs" / "update.log"
 UPDATE_LOG_MAX = 2 * 1024 * 1024
+CHANNEL_RESTORE_MARKER = DATA_DIR / "update_channel_restore.txt"
 
 
 def log_update(message: str, level: str = "INFO") -> None:
@@ -39,6 +40,52 @@ def log_update(message: str, level: str = "INFO") -> None:
             handle.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} | {level} | {message}\n")
     except OSError:
         return
+
+
+def infer_channel_from_update_log(version: str, log_path: Path | None = None) -> str | None:
+    """Read the channel that discovered the currently installed version."""
+    path = log_path or UPDATE_LOG
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    pattern = re.compile(
+        r"发现更新\s+v?([^\s(]+)\s+\(channel=(stable|beta|alpha)[,)]"
+    )
+    for line in reversed(lines):
+        match = pattern.search(line)
+        if match and match.group(1) == version:
+            return match.group(2)
+    return None
+
+
+def restore_channel_after_update(
+    current_channel: str,
+    version: str = VERSION,
+    log_path: Path | None = None,
+    marker_path: Path | None = None,
+) -> str:
+    """Restore the update channel once per installed version.
+
+    Old versions may have discovered the update on the alpha channel while
+    the config still stored "stable" (the user never pressed Save). The
+    update log records the channel used; carry it across the update once,
+    then stop consulting the log so later user choices are never overridden.
+    """
+    marker = marker_path or CHANNEL_RESTORE_MARKER
+    try:
+        if marker.exists() and marker.read_text(encoding="utf-8").strip() == version:
+            return current_channel
+    except OSError:
+        pass
+    inferred = infer_channel_from_update_log(version, log_path)
+    result = inferred or current_channel
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(version, encoding="utf-8")
+    except OSError:
+        pass
+    return result
 
 
 class UpdateError(RuntimeError):
