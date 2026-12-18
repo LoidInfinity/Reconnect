@@ -180,6 +180,16 @@ def initial_enabled_profiles(profiles: list[str], interfaces: list[dict], disabl
     return [name for name in profiles if name.casefold() in connected and name.casefold() not in excluded]
 
 
+def persist_update_preferences(path: Path, channel: str, check_on_startup: bool) -> dict:
+    """Save only update-related settings, merging the latest config on disk."""
+    if channel not in CHANNELS:
+        raise ValueError("更新渠道必须是 stable、beta 或 alpha")
+    data = validate_settings(read_settings(path))
+    data["update_channel"] = channel
+    data["check_updates_on_startup"] = bool(check_on_startup)
+    save_settings(path, data)
+    return data
+
 def save_settings(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
@@ -1194,6 +1204,8 @@ class GuardApp:
             self.switches[key] = var
             row, column = divmod(index, 2)
             widget = self._checkbutton(recovery, text, var)
+            if key == "check_updates_on_startup":
+                widget.configure(command=self._on_update_preference_changed)
             widget.grid(row=1 + row, column=column, sticky="w", padx=(0, 18), pady=1)
             switch_widgets.append(widget)
         self.switch_buttons = switch_widgets
@@ -1229,6 +1241,7 @@ class GuardApp:
             update_row, textvariable=self.update_channel, state="readonly",
             values=tuple(CHANNEL_LABELS.values()), width=8)
         self.update_channel_combo.pack(side="left", padx=(6, 0))
+        self.update_channel_combo.bind("<<ComboboxSelected>>", self._on_update_preference_changed)
         ttk.Label(update_row, text="（内测版含 alpha/beta/rc）", foreground=MUTED).pack(side="left", padx=(6, 0))
         ttk.Button(settings, text="保存设置", command=self.save).grid(row=8, column=1, sticky="e", pady=6)
         bind_settings_wheel(settings)
@@ -1297,6 +1310,23 @@ class GuardApp:
         self.notice.configure(text="设置已保存" + (" · 重启守护后生效" if self.process else ""))
         self.update_priorities()
         return True
+
+    def _persist_update_preferences(self) -> bool:
+        """Persist update channel/startup check immediately, without Save."""
+        try:
+            self.config = persist_update_preferences(
+                self.config_path,
+                UPDATE_LABEL_TO_CHANNEL.get(self.update_channel.get(), "stable"),
+                bool(self.switches["check_updates_on_startup"].get()),
+            )
+        except (ValueError, OSError) as exc:
+            self.notice.configure(text=f"无法保存更新设置：{exc}")
+            return False
+        return True
+
+    def _on_update_preference_changed(self, event=None):
+        if self._persist_update_preferences():
+            self.notice.configure(text="检查更新选项已保存")
 
     def prefer(self):
         selection = self.profiles.selection()
@@ -1578,6 +1608,7 @@ class GuardApp:
     def check_for_updates(self, startup=False):
         if self.checking_updates:
             return
+        self._persist_update_preferences()
         self.checking_updates = True
         if not startup:
             self.update_button.configure(state="disabled", text="正在检查…")
@@ -1629,6 +1660,12 @@ class GuardApp:
             UpdateDownloadWindow(self, result)
 
     def install_downloaded(self, package, mode, workdir):
+        if self._persist_update_preferences():
+            updater.log_update(
+                f"更新前设置已保存: update_channel={self.config.get('update_channel')}, "
+                f"check_updates_on_startup={self.config.get('check_updates_on_startup')}")
+        else:
+            updater.log_update("更新前保存检查更新选项失败，仍继续更新", "WARNING")
         updater.log_update(f"准备安装更新: mode={mode}, package={package}")
         pids = [os.getpid()]
         if self.process is not None:

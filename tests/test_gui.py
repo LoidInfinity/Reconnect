@@ -66,6 +66,15 @@ class SettingsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             gui.validate_settings(dict(self.config, skipped_update=5))
 
+    def test_update_preferences_persist_without_full_save(self):
+        gui.save_settings(self.path, gui.validate_settings(dict(
+            self.config, update_channel="stable", check_updates_on_startup=True)))
+        result = gui.persist_update_preferences(self.path, "alpha", False)
+        self.assertEqual(result["update_channel"], "alpha")
+        self.assertFalse(result["check_updates_on_startup"])
+        reloaded = gui.read_settings(self.path)
+        self.assertEqual(reloaded["update_channel"], "alpha")
+        self.assertFalse(reloaded["check_updates_on_startup"])
     def test_control_characters_are_rejected(self):
         for change in (dict(interface="WLAN\nx"), dict(preferred_profiles=["a\nb"]),
                        dict(disabled_profiles=["a\x1bb"]), dict(dns_reset_interfaces=["x\ry"])):
