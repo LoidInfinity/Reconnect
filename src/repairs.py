@@ -577,14 +577,17 @@ def disable_adapter_power_saving(logger, adapter_name: str | None = None) -> boo
     if adapter_name and guard.has_unsafe_name_chars(adapter_name):
         logger.warning("跳过名称含控制字符的网卡节能设置")
         return False
+    # 不按 InterfaceDescription 过滤：真实网卡命名五花八门
+    # （Realtek PCIe FE / Intel I211 Gigabit Network Connection /
+    #  NVIDIA nForce Networking Controller 等都不含 Wi-Fi/Ethernet/GbE 字样），
+    # 靠名称匹配总会漏。Get-NetAdapter -Physical 本身已排除虚拟网卡。
     script = (
         '$ErrorActionPreference = "Stop"; '
         "try { "
         "  if ($env:NG_ADAPTER_NAME) { "
         "    $targets = @(Get-NetAdapter -Name $env:NG_ADAPTER_NAME -Physical -ErrorAction Stop) "
         "  } else { "
-        "    $targets = @(Get-NetAdapter -Physical -ErrorAction Stop | "
-        '      Where-Object { $_.InterfaceDescription -match "Wi-?Fi|Wireless|WLAN|802\\.11|Ethernet|GbE" }) '
+        "    $targets = @(Get-NetAdapter -Physical -ErrorAction Stop) "
         "  } "
         "  if (-not $targets -or $targets.Count -eq 0) { Write-Output 'NO_ADAPTER'; exit 0 } "
         "  foreach ($item in $targets) { "

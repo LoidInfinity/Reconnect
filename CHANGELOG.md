@@ -1,5 +1,14 @@
 # 更新记录
 
+## 0.3.0-rc.6 — 2026-12-19
+
+**关闭网卡节能不再依赖网卡名称**
+
+- 此前用网卡描述正则 `Wi-Fi|Wireless|WLAN|802.11|Ethernet|GbE` 挑选目标，真实机器上会漏掉不少网卡：`Realtek PCIe FE Family Controller`、`Intel(R) I211 Gigabit Network Connection`、`Intel(R) PRO/1000 MT Network Connection`、`NVIDIA nForce Networking Controller`、`D-Link DGE-530T Gigabit Desktop Adapter`、`MediaTek MT7922 PCIe Network Adapter` 等都不含这些关键字，日志里只剩 `NO_ADAPTER`，网卡节能从未真正生效。
+- 现在直接处理 `Get-NetAdapter -Physical` 返回的全部物理网卡（虚拟网卡由 `-Physical` 排除），不再按描述猜测厂商命名。
+- 修复后 WLAN 与以太网的「允许计算机关闭此设备以节约电源」会被真正取消勾选。
+- 新增常见网卡名称的回归测试；全量 203 个测试通过。
+
 ## 0.3.0-rc.5 — 2026-12-18
 
 **旧版本升级时的渠道恢复**
