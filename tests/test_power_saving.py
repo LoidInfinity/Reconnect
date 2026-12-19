@@ -1,5 +1,6 @@
 """Adapter power-saving switch (Device Manager → Power Management)."""
 import logging
+import re
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -53,6 +54,27 @@ class AdapterPowerSavingTests(unittest.TestCase):
              patch.object(repairs, "_run", return_value=SimpleNamespace(
                  stdout="NO_ADAPTER", returncode=0, stderr="")):
             self.assertFalse(repairs.disable_adapter_power_saving(self.logger))
+
+    def test_adapter_filter_matches_real_descriptions(self):
+        captured = {}
+
+        def fake_run(command, logger, timeout=None, env=None):
+            captured["command"] = command
+            return SimpleNamespace(stdout="OK:WLAN", returncode=0, stderr="")
+
+        with patch.object(repairs, "has_admin_privileges", return_value=True), \
+             patch.object(repairs, "_run", side_effect=fake_run):
+            repairs.disable_adapter_power_saving(self.logger)
+        match = re.search(r'InterfaceDescription -match "([^"]+)"', captured["command"][-1])
+        self.assertIsNotNone(match, "脚本里应当带有网卡描述过滤器")
+        pattern = match.group(1)
+        for description in (
+            "Realtek 8922AE WiFi 7 PCI-E NIC",
+            "Realtek PCIe 2.5GbE Family Controller",
+            "Intel(R) Wi-Fi 6 AX201 160MHz",
+            "MediaTek Wi-Fi 6 MT7921 Wireless LAN Card",
+        ):
+            self.assertTrue(re.search(pattern, description), f"过滤器匹配不到：{description}")
 
 
 if __name__ == "__main__":

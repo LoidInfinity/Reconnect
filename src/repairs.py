@@ -584,7 +584,7 @@ def disable_adapter_power_saving(logger, adapter_name: str | None = None) -> boo
         "    $targets = @(Get-NetAdapter -Name $env:NG_ADAPTER_NAME -Physical -ErrorAction Stop) "
         "  } else { "
         "    $targets = @(Get-NetAdapter -Physical -ErrorAction Stop | "
-        '      Where-Object { $_.InterfaceDescription -match "Wi-Fi|Wireless|WLAN|802\\.11|Ethernet" }) '
+        '      Where-Object { $_.InterfaceDescription -match "Wi-?Fi|Wireless|WLAN|802\\.11|Ethernet|GbE" }) '
         "  } "
         "  if (-not $targets -or $targets.Count -eq 0) { Write-Output 'NO_ADAPTER'; exit 0 } "
         "  foreach ($item in $targets) { "
